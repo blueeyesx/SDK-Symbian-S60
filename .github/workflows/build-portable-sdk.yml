@@ -21,24 +21,37 @@ jobs:
             p7zip-full msitools cabextract innoextract curl unzip wine xvfb openbox xdotool
 
       - name: Unduh Aset dari GitHub Release (tag sdk1)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p work/src_rel/sdk work/src_rel/perl work/src_rel/gcce work/gcce_ext work/wine work/out/SDK work/out/Perl work/out/GCCE work/dist
 
-          BASE_REL_URL="https://github.com/blueeyesx/SDK-Symbian-S60/releases/download/sdk1"
+          echo "Memeriksa daftar aset pada release sdk1..."
+          gh release view sdk1 --json assets --jq '.assets[].name' || true
 
-          echo "Mengunduh aset dari release sdk1..."
-          curl -fL --retry 3 -o work/src_rel/S60v3.1_SDK_Portable.zip "$BASE_REL_URL/S60v3.1_SDK_Portable.zip"
-          curl -fL --retry 3 -o work/src_rel/Perl_Portable.zip "$BASE_REL_URL/Perl_Portable.zip"
-          curl -fL --retry 3 -o work/src_rel/GCCE_Installer.zip "$BASE_REL_URL/GCCE_Installer.zip"
+          gh release download sdk1 --dir work/src_rel --clobber
+          ls -lh work/src_rel/
 
-          ls -lh work/src_rel/*.zip
+          SDK_ZIP=$(find work/src_rel -maxdepth 1 -type f \( -iname "*sdk*portable*.zip" -o -iname "*s60*portable*.zip" \) | head -n 1)
+          PERL_ZIP=$(find work/src_rel -maxdepth 1 -type f -iname "*perl*portable*.zip" | head -n 1)
+          GCCE_ZIP=$(find work/src_rel -maxdepth 1 -type f \( -iname "*gcce*installer*.zip" -o -iname "*gcce*.zip" \) | head -n 1)
+
+          echo "Terdeteksi -> SDK: ${SDK_ZIP:-NONE} | PERL: ${PERL_ZIP:-NONE} | GCCE: ${GCCE_ZIP:-NONE}"
+
+          if [ -z "$SDK_ZIP" ] || [ -z "$PERL_ZIP" ] || [ -z "$GCCE_ZIP" ]; then
+            echo "ERROR: Salah satu aset wajib tidak ditemukan di release sdk1."
+            exit 1
+          fi
+
+          cp -f "$SDK_ZIP" work/src_rel/S60v3.1_SDK_Portable.zip
+          cp -f "$PERL_ZIP" work/src_rel/Perl_Portable.zip
+          cp -f "$GCCE_ZIP" work/src_rel/GCCE_Installer.zip
 
       - name: Siapkan SDK Portable & Perl Portable
         run: |
           unzip -q -o work/src_rel/S60v3.1_SDK_Portable.zip -d work/src_rel/sdk
           unzip -q -o work/src_rel/Perl_Portable.zip -d work/src_rel/perl
 
-          # Jika di dalam S60v3.1_SDK_Portable.zip terdapat subfolder pembungkus tunggal, ratakan isinya
           SDK_SUBDIRS=$(find work/src_rel/sdk -mindepth 1 -maxdepth 1 -type d)
           SDK_FILES=$(find work/src_rel/sdk -mindepth 1 -maxdepth 1 -type f)
           if [ -z "$SDK_FILES" ] && [ "$(echo "$SDK_SUBDIRS" | wc -l)" -eq 1 ]; then
@@ -47,7 +60,6 @@ jobs:
             cp -rf work/src_rel/sdk/. work/out/SDK/
           fi
 
-          # Ratakan subfolder pembungkus tunggal pada Perl jika ada
           PERL_SUBDIRS=$(find work/src_rel/perl -mindepth 1 -maxdepth 1 -type d)
           PERL_FILES=$(find work/src_rel/perl -mindepth 1 -maxdepth 1 -type f)
           if [ -z "$PERL_FILES" ] && [ "$(echo "$PERL_SUBDIRS" | wc -l)" -eq 1 ]; then
@@ -56,7 +68,6 @@ jobs:
             cp -rf work/src_rel/perl/. work/out/Perl/
           fi
 
-          # Pastikan set_env.bat dan devices.xml tersedia di root SDK Portable
           if [ ! -f work/out/SDK/devices.xml ]; then
             cat << 'EOF' > work/out/SDK/devices.xml
           <?xml version="1.0" encoding="UTF-8"?>
@@ -83,7 +94,6 @@ jobs:
           unzip -q -o work/src_rel/GCCE_Installer.zip -d work/gcce_ext/zip_content
           ls -lh work/gcce_ext/zip_content/
 
-          # Coba ekstrak langsung file installer / arsip di dalam GCCE_Installer.zip
           for f in work/gcce_ext/zip_content/*; do
             [ -f "$f" ] || continue
             case "${f,,}" in
@@ -98,7 +108,6 @@ jobs:
             esac
           done
 
-          # Jika arm-none-symbianelf-gcc.exe belum muncul, jalankan installer di Wine
           GCCE_BIN_CHECK=$(find work/gcce_ext -type f -iname "arm-none-symbianelf-gcc.exe" | head -n 1)
           if [ -z "$GCCE_BIN_CHECK" ]; then
             echo "Menjalankan installer GCCE 3.4.3 melalui Wine..."
@@ -199,6 +208,8 @@ jobs:
           ls -lh work/dist/
 
       - name: Publish ke GitHub Release Baru (Tag Unik per Build)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: portable-sdk-r${{ github.run_number }}
