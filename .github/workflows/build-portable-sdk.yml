@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       sdk_url:
-        description: 'URL Installer SDK Symbian S60 (opsional jika file sudah ada di repo)'
+        description: 'URL Installer SDK Symbian S60 (default: s60v3.1_SDK.zip MediaFire)'
         required: false
-        default: ''
+        default: 'http://www.mediafire.com/download/9uc7fjb2ynmxlud/s60v3.1_SDK.zip'
       perl_url:
-        description: 'URL Installer ActivePerl 5.6.1 (opsional jika file sudah ada di repo)'
+        description: 'URL Installer ActivePerl 5.6.1 (opsional jika sudah ada di dalam SDK)'
         required: false
         default: ''
       gcce_url:
-        description: 'URL Installer GCCE / CSL Arm Toolchain (opsional jika file sudah ada di repo)'
+        description: 'URL Installer GCCE / CSL Arm Toolchain (opsional jika sudah ada di dalam SDK)'
         required: false
         default: ''
   push:
@@ -30,11 +30,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Install Wine, Xvfb, dan 7-Zip
+      - name: Install Wine, Xvfb, 7-Zip, dan Unshield
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            wine xvfb p7zip-full binutils wget curl unzip
+            wine xvfb p7zip-full unshield binutils wget curl unzip python3
 
       - name: Siapkan Direktori Kerja & Wine Prefix
         run: |
@@ -47,46 +47,107 @@ jobs:
           xvfb-run -a wineboot --init
 
           if command -v wineserver >/dev/null 2>&1; then
-            wineserver -w
+            wineserver -w || true
           elif [ -x /usr/lib/wine/wineserver ]; then
-            /usr/lib/wine/wineserver -w
+            /usr/lib/wine/wineserver -w || true
           else
             sleep 3
           fi
 
-      - name: Siapkan File Installer (Repo / URL)
+      - name: Siapkan dan Unduh File Installer
         env:
           SDK_URL: ${{ inputs.sdk_url }}
           PERL_URL: ${{ inputs.perl_url }}
           GCCE_URL: ${{ inputs.gcce_url }}
+          DEFAULT_SDK_URL: 'http://www.mediafire.com/download/9uc7fjb2ynmxlud/s60v3.1_SDK.zip'
         run: |
-          # Salin installer jika tersedia di dalam repository
+          # 1. Salin installer jika tersedia di dalam repository
           find . -maxdepth 3 -not -path './work*' -not -path './.git*' \
             \( -iname "*.exe" -o -iname "*.zip" -o -iname "*.7z" -o -iname "*.msi" \) \
             -exec cp -n {} work/installers/ \; || true
 
-          download_file() {
+          # 2. Gunakan URL default MediaFire jika repo kosong dan SDK_URL tidak diisi
+          if [ -z "$SDK_URL" ] && [ -z "$(ls -A work/installers)" ]; then
+            SDK_URL="$DEFAULT_SDK_URL"
+          fi
+
+          # Fungsi unduh cerdas (mendukung direct link maupun halaman MediaFire)
+          smart_download() {
             local url="$1"
-            local fallback="$2"
+            local fallback_name="$2"
+            [ -z "$url" ] && return 0
+
             local fname
             fname=$(basename "${url%%\?*}")
             case "$fname" in
               *.*) ;;
-              *) fname="$fallback" ;;
+              *) fname="$fallback_name" ;;
             esac
-            echo "Mengunduh $fname ..."
-            wget -q -O "work/installers/$fname" "$url"
+
+            python3 - "$url" "work/installers/$fname" << 'PYEOF'
+          import sys, re, base64, urllib.request, http.cookiejar
+
+          url = sys.argv[1]
+          out_path = sys.argv[2]
+
+          cj = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+          opener.addheaders = [
+              ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+          ]
+
+          print("Mengakses URL:", url)
+          with opener.open(url, timeout=60) as resp:
+              ctype = resp.headers.get("Content-Type", "")
+              final_url = resp.geturl()
+              head = resp.read(4096)
+
+              if "text/html" in ctype or head.lstrip().startswith((b"<!DOCTYPE", b"<html", b"<HTML")):
+                  html = (head + resp.read()).decode("utf-8", errors="ignore")
+                  direct = None
+
+                  m_scr = re.search(r'data-scrambled-url=["\']([^"\']+)["\']', html)
+                  if m_scr:
+                      try:
+                          direct = base64.b64decode(m_scr.group(1)).decode("utf-8")
+                      except Exception:
+                          pass
+
+                  if not direct:
+                      m_href = re.search(r'href=["\'](https?://download[0-9]+\.mediafire\.com/[^"\']+)["\']', html)
+                      if m_href:
+                          direct = m_href.group(1)
+
+                  if not direct:
+                      print("ERROR: Gagal mengekstrak direct link dari halaman:", final_url)
+                      sys.exit(1)
+
+                  print("Direct link resolved:", direct)
+                  with opener.open(direct, timeout=300) as resp2, open(out_path, "wb") as f:
+                      while True:
+                          chunk = resp2.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          f.write(chunk)
+              else:
+                  with open(out_path, "wb") as f:
+                      f.write(head)
+                      while True:
+                          chunk = resp.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          f.write(chunk)
+          PYEOF
           }
 
-          # Unduh dari input URL jika diisi
-          [ -n "$SDK_URL" ] && download_file "$SDK_URL" "s60_sdk_installer.exe"
-          [ -n "$PERL_URL" ] && download_file "$PERL_URL" "perl_561_installer.msi"
-          [ -n "$GCCE_URL" ] && download_file "$GCCE_URL" "gcce_installer.exe"
+          smart_download "$SDK_URL" "s60v3.1_SDK.zip"
+          smart_download "$PERL_URL" "perl_561_installer.msi"
+          smart_download "$GCCE_URL" "gcce_installer.exe"
 
           ls -lh work/installers/
 
           if [ -z "$(ls -A work/installers)" ]; then
-            echo "ERROR: Tidak ada file installer di repository maupun input URL."
+            echo "ERROR: Tidak ada file installer yang berhasil disiapkan."
             exit 1
           fi
 
@@ -107,45 +168,65 @@ jobs:
             fi
           }
 
-          # Ekstrak semua arsip zip/7z di work/installers ke work/extracted
+          # 1. Ekstrak semua arsip zip/7z di work/installers
           for archive in work/installers/*.zip work/installers/*.7z; do
             [ -f "$archive" ] || continue
             base=$(basename "$archive" | sed 's/\.[^.]*$//')
+            echo "Mengekstrak arsip: $archive"
             mkdir -p "work/extracted/$base"
             7z x -y "$archive" -o"work/extracted/$base" > /dev/null || true
           done
 
-          # Jalankan installer .msi (misalnya ActivePerl 5.6.1) secara silent
-          for msi in work/installers/*.msi work/extracted/*/*.msi; do
-            [ -f "$msi" ] || continue
-            echo "Menginstal MSI: $msi"
-            xvfb-run -a wine msiexec /i "$msi" /qn || true
-            wait_wine
-          done
-
-          # Jalankan installer .exe (SDK / GCCE) dengan Xvfb + silent flags + fallback ekstrak 7z
-          for exe in work/installers/*.exe work/extracted/*/*.exe; do
-            [ -f "$exe" ] || continue
+          # 2. Ekstrak semua installer .exe memakai 7z (untuk membongkar self-extracting archive)
+          idx=0
+          while IFS= read -r -d '' exe; do
             fname=$(basename "$exe")
             case "${fname,,}" in
-              *setup*.exe|*sdk*.exe|*gcce*.exe|*csl*.exe|*arm*.exe|*perl*.exe)
-                echo "Memproses installer EXE: $exe"
-                mkdir -p "work/extracted/bin_${fname%.*}"
-                7z x -y "$exe" -o"work/extracted/bin_${fname%.*}" > /dev/null 2>&1 || true
-                xvfb-run -a wine "$exe" /S /v"/qn" > /dev/null 2>&1 || true
-                wait_wine
-                ;;
+              unins*.exe) continue ;;
             esac
-          done
+            idx=$((idx + 1))
+            echo "Membongkar struktur EXE ($idx): $exe"
+            mkdir -p "work/extracted/exe_${idx}_${fname%.*}"
+            7z x -y "$exe" -o"work/extracted/exe_${idx}_${fname%.*}" > /dev/null 2>&1 || true
+          done < <(find work/installers work/extracted -maxdepth 3 -type f -iname "*.exe" -print0)
 
-          # Jika ada sub-installer GCCE di dalam hasil ekstrak SDK, jalankan juga
-          SUB_GCCE=$(find work/extracted -type f \( -iname "*csl*arm*.exe" -o -iname "*gcce*.exe" -o -iname "*2005q1c*.exe" \) | head -n 1)
-          if [ -n "$SUB_GCCE" ]; then
-            echo "Menjalankan sub-installer GCCE: $SUB_GCCE"
-            mkdir -p work/extracted/sub_gcce
-            7z x -y "$SUB_GCCE" -o"work/extracted/sub_gcce" > /dev/null 2>&1 || true
-            xvfb-run -a wine "$SUB_GCCE" /S > /dev/null 2>&1 || true
+          # 3. Bongkar arsip InstallShield CAB (data1.hdr) jika ada menggunakan unshield
+          cab_idx=0
+          while IFS= read -r -d '' hdr; do
+            cab_idx=$((cab_idx + 1))
+            echo "Mengekstrak InstallShield CAB ($cab_idx): $hdr"
+            mkdir -p "work/extracted/cab_${cab_idx}"
+            unshield -d "work/extracted/cab_${cab_idx}" x "$hdr" > /dev/null 2>&1 || true
+          done < <(find work/extracted -type f -iname "data1.hdr" -print0)
+
+          # 4. Ekstrak sub-installer / sub-arsip tahap kedua (misalnya csl-gcc.exe di dalam SDK)
+          sub_idx=0
+          while IFS= read -r -d '' sub; do
+            sub_idx=$((sub_idx + 1))
+            echo "Mengekstrak sub-paket ($sub_idx): $sub"
+            mkdir -p "work/extracted/sub_${sub_idx}"
+            7z x -y "$sub" -o"work/extracted/sub_${sub_idx}" > /dev/null 2>&1 || true
+          done < <(find work/extracted -type f \( -iname "*csl*.exe" -o -iname "*gcce*.exe" -o -iname "*2005q1c*.exe" -o -iname "*arm*.exe" -o -iname "*.zip" -o -iname "*.7z" \) -print0)
+
+          # 5. Jalankan installer .msi (misalnya ActivePerl 5.6.1) via Wine silent
+          while IFS= read -r -d '' msi; do
+            echo "Menginstal MSI via Wine: $msi"
+            timeout 180s xvfb-run -a wine msiexec /i "$msi" /qn || true
             wait_wine
+          done < <(find work/installers work/extracted -type f -iname "*.msi" -print0)
+
+          # 6. Jika arm-none-symbianelf-gcc.exe belum ditemukan, jalankan installer EXE via Wine silent
+          if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
+            while IFS= read -r -d '' exe; do
+              fname=$(basename "$exe")
+              case "${fname,,}" in
+                *setup*.exe|*sdk*.exe|*gcce*.exe|*csl*.exe|*arm*.exe|*s60*.exe)
+                  echo "Menjalankan installer EXE via Wine: $exe"
+                  timeout 180s xvfb-run -a wine "$exe" /S /v"/qn" > /dev/null 2>&1 || true
+                  wait_wine
+                  ;;
+              esac
+            done < <(find work/installers work/extracted -maxdepth 3 -type f -iname "*.exe" -print0)
           fi
 
       - name: Kumpulkan dan Kemas EPOC32 & Perl Portable (Jika Tersedia)
@@ -181,8 +262,8 @@ jobs:
 
           if [ -z "$GCCE_EXE" ]; then
             echo "ERROR: arm-none-symbianelf-gcc.exe tidak ditemukan di drive_c Wine maupun folder work."
-            echo "Daftar file .exe di work/:"
-            find "$PWD/work" -maxdepth 4 -iname "*.exe"
+            echo "Daftar folder & file di work/extracted (kedalaman 3):"
+            find "$PWD/work/extracted" -maxdepth 3
             exit 1
           fi
 
