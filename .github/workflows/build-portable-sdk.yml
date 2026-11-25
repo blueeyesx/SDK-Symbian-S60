@@ -14,14 +14,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Tools Ekstraksi (unshield, 7z, msitools, cabextract)
+      - name: Install Tools Ekstraksi
         run: |
           sudo apt-get update
           sudo apt-get install -y unshield p7zip-full msitools cabextract innoextract curl
 
       - name: Download s60v3.1_SDK.zip dari MediaFire
         run: |
-          mkdir -p work/raw work/l1 work/l2 work/unshield work/msi work/out/SDK work/out/GCCE work/out/Perl work/dist
+          mkdir -p work/raw work/l1 work/l2 work/is1 work/is2 work/exe_ext work/msi work/out/SDK work/out/GCCE work/out/Perl work/dist
           MF_URL="https://www.mediafire.com/file/9uc7fjb2ynmxlud/s60v3.1_SDK.zip/file"
           DIRECT_URL=$(curl -sL -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" "$MF_URL" | grep -oE 'https://download[0-9]+\.mediafire\.com/[^"<> ]+' | head -n 1)
 
@@ -34,60 +34,77 @@ jobs:
           curl -L --retry 3 -o work/raw/s60v3.1_SDK.zip "$DIRECT_URL"
           ls -lh work/raw/s60v3.1_SDK.zip
 
-      - name: Ekstrak Berlapis (ZIP, EXE, InstallShield CAB, dan MSI)
+      - name: Ekstrak Berlapis (Outer & Inner InstallShield, EXE, MSI, ZIP)
         run: |
-          # Layer 1: Ekstrak ZIP utama
+          # Tahap 1: Ekstrak ZIP utama dari MediaFire
           7z x work/raw/s60v3.1_SDK.zip -owork/l1 -y > /dev/null
-          echo "=== Isi Layer 1 ==="
-          find work/l1 -maxdepth 3
 
-          # Layer 2: Ekstrak semua EXE, ZIP, 7Z, CAB di Layer 1
+          # Tahap 2: Bongkar InstallShield pembungkus luar (gunakan data1.hdr agar tidak duplikat)
           idx=0
-          while IFS= read -r -d '' f; do
+          while IFS= read -r -d '' hdr; do
             idx=$((idx + 1))
-            echo "Membongkar arsip #$idx: $f"
-            7z x "$f" -owork/l2/arc_$idx -y > /dev/null 2>&1 || true
-            innoextract -d work/l2/inno_$idx "$f" > /dev/null 2>&1 || true
-            cabextract -d work/l2/cab_$idx "$f" > /dev/null 2>&1 || true
-          done < <(find work/l1 -type f \( -iname "*.exe" -o -iname "*.zip" -o -iname "*.7z" -o -iname "*.cab" \) -print0)
+            echo "Membongkar Outer InstallShield #$idx: $hdr"
+            mkdir -p "work/is1/pkg_$idx"
+            unshield -d "work/is1/pkg_$idx" x "$hdr" > /dev/null 2>&1 || true
+          done < <(find work/l1 -type f -iname "data1.hdr" -print0)
 
-          # Layer 3: Ekstrak InstallShield CAB (data1.hdr / data1.cab) dengan unshield
-          uidx=0
-          while IFS= read -r -d '' cab; do
-            uidx=$((uidx + 1))
-            echo "Membongkar InstallShield #$uidx: $cab"
-            mkdir -p "work/unshield/pkg_$uidx"
-            unshield -d "work/unshield/pkg_$uidx" x "$cab" > /dev/null 2>&1 || true
-          done < <(find work/l1 work/l2 -type f \( -iname "data1.hdr" -o -iname "data1.cab" \) -print0)
+          # Tahap 3: Bongkar semua EXE di dalam hasil ekstraksi tahap 2 (misal SelfRegFiles3/setup.exe untuk GCCE)
+          eidx=0
+          while IFS= read -r -d '' exe; do
+            eidx=$((eidx + 1))
+            echo "Membongkar EXE #$eidx: $exe"
+            7z x "$exe" -owork/exe_ext/z_$eidx -y > /dev/null 2>&1 || true
+            innoextract -d work/exe_ext/inno_$eidx "$exe" > /dev/null 2>&1 || true
+            cabextract -d work/exe_ext/cab_$eidx "$exe" > /dev/null 2>&1 || true
+          done < <(find work/is1 -type f -iname "*.exe" -print0)
 
-          # Layer 4: Ekstrak semua file .msi (ActivePerl / GCCE) dengan msiextract
+          # Tahap 4: Bongkar InstallShield dalam (SelfRegFiles2/data1.hdr untuk SDK & hasil bongkar setup.exe GCCE)
+          iidx=0
+          while IFS= read -r -d '' hdr2; do
+            iidx=$((iidx + 1))
+            echo "Membongkar Inner InstallShield #$iidx: $hdr2"
+            mkdir -p "work/is2/pkg_$iidx"
+            unshield -d "work/is2/pkg_$iidx" x "$hdr2" > /dev/null 2>&1 || true
+          done < <(find work/is1 work/exe_ext -type f -iname "data1.hdr" -print0)
+
+          # Tahap 5: Bongkar semua file .msi (ActivePerl & kemungkinan GCCE MSI)
           midx=0
           while IFS= read -r -d '' msi; do
             midx=$((midx + 1))
             echo "Membongkar MSI #$midx: $msi"
             mkdir -p "work/msi/pkg_$midx"
             msiextract -C "work/msi/pkg_$midx" "$msi" > /dev/null 2>&1 || true
-          done < <(find work/l1 work/l2 work/unshield -type f -iname "*.msi" -print0)
+          done < <(find work/l1 work/is1 work/is2 work/exe_ext -type f -iname "*.msi" -print0)
 
-          # Layer 5: Ekstrak arsip bersarang di dalam hasil unshield/msi
+          # Tahap 6: Bongkar arsip ZIP/CAB bersarang (seperti Examples.zip)
           zidx=0
           while IFS= read -r -d '' zf; do
             zidx=$((zidx + 1))
             echo "Membongkar arsip bersarang #$zidx: $zf"
             7z x "$zf" -owork/l2/nested_$zidx -y > /dev/null 2>&1 || true
-          done < <(find work/unshield work/msi -type f \( -iname "*.zip" -o -iname "*.7z" \) -print0)
+          done < <(find work/is1 work/is2 work/exe_ext -type f \( -iname "*.zip" -o -iname "*.7z" \) -print0)
 
       - name: Kumpulkan File SDK, GCCE, dan Perl
         run: |
-          # 1. Gabungkan semua folder epoc32 ke out/SDK/epoc32
+          # 1. Gabungkan seluruh folder epoc32 ke out/SDK/epoc32
           mkdir -p work/out/SDK/epoc32
           while IFS= read -r -d '' epoc; do
             echo "Menggabungkan epoc32 dari: $epoc"
             cp -rf "$epoc"/. work/out/SDK/epoc32/
-          done < <(find work/l1 work/l2 work/unshield work/msi -type d -iname "epoc32" -print0)
+          done < <(find work/is2 work/exe_ext work/msi work/l2 -type d -iname "epoc32" -print0)
+
+          # Sertakan folder Examples dan S60Ex ke dalam SDK jika ada
+          for extra in Examples S60Ex; do
+            FOUND_EXTRA=$(find work/is2 work/l2 -type d -iname "$extra" | head -n 1)
+            if [ -n "$FOUND_EXTRA" ]; then
+              echo "Menyalin $extra ke SDK..."
+              mkdir -p "work/out/SDK/$extra"
+              cp -rf "$FOUND_EXTRA"/. "work/out/SDK/$extra/"
+            fi
+          done
 
           # 2. Kumpulkan GCCE (arm-none-symbianelf-gcc.exe)
-          GCCE_EXE=$(find work/l1 work/l2 work/unshield work/msi -type f -iname "arm-none-symbianelf-gcc.exe" | head -n 1)
+          GCCE_EXE=$(find work/is1 work/is2 work/exe_ext work/msi work/l2 -type f -iname "arm-none-symbianelf-gcc.exe" | head -n 1)
           if [ -n "$GCCE_EXE" ]; then
             GCCE_ROOT=$(dirname "$(dirname "$GCCE_EXE")")
             echo "Menyalin GCCE dari: $GCCE_ROOT"
@@ -95,7 +112,7 @@ jobs:
           fi
 
           # 3. Kumpulkan Perl (perl.exe)
-          PERL_EXE=$(find work/l1 work/l2 work/unshield work/msi -type f -iname "perl.exe" | head -n 1)
+          PERL_EXE=$(find work/msi work/is2 work/exe_ext -type f -iname "perl.exe" | head -n 1)
           if [ -n "$PERL_EXE" ]; then
             PERL_ROOT=$(dirname "$(dirname "$PERL_EXE")")
             echo "Menyalin Perl dari: $PERL_ROOT"
@@ -106,18 +123,27 @@ jobs:
           GCCE_COUNT=$(find work/out/GCCE -type f 2>/dev/null | wc -l)
           PERL_COUNT=$(find work/out/Perl -type f 2>/dev/null | wc -l)
 
-          echo "Hasil akhir -> SDK: $SDK_COUNT file | GCCE: $GCCE_COUNT file | Perl: $PERL_COUNT file"
+          echo "=========================================="
+          echo "HASIL EKSTRAKSI:"
+          echo "SDK (epoc32) : $SDK_COUNT file"
+          echo "GCCE         : $GCCE_COUNT file"
+          echo "Perl         : $PERL_COUNT file"
+          echo "=========================================="
 
-          # Gagalkan job jika epoc32 tetap kosong agar tidak mengupload ZIP kosong
-          if [ "$SDK_COUNT" -lt 10 ]; then
-            echo "ERROR: Folder epoc32 tidak ditemukan. Daftar struktur hasil ekstraksi:"
-            find work/l1 work/l2 work/unshield work/msi -maxdepth 4
+          if [ "$SDK_COUNT" -lt 50 ]; then
+            echo "ERROR: Folder epoc32 masih kosong. Struktur work/is2:"
+            find work/is2 -maxdepth 3
             exit 1
+          fi
+
+          if [ "$GCCE_COUNT" -eq 0 ]; then
+            echo "INFO: GCCE tidak ditemukan otomatis. Struktur work/exe_ext & work/is2:"
+            find work/exe_ext work/is2 -maxdepth 3
           fi
 
       - name: Buat Script Portable & Kemas 3 File ZIP
         run: |
-          printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nset EPOCROOT=\\Symbian\\S60v3.1\\\r\nset PATH=C:\\Perl\\bin;C:\\GCCE\\bin;C:\\Symbian\\S60v3.1\\epoc32\\tools;C:\\Symbian\\S60v3.1\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v3.1 Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
+          printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) (\r\n  if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\n  copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\n)\r\nset EPOCROOT=\\Symbian\\S60v3.1\\\r\nset PATH=C:\\Perl\\bin;C:\\GCCE\\bin;C:\\Symbian\\S60v3.1\\epoc32\\tools;C:\\Symbian\\S60v3.1\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v3.1 Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
 
           cat << 'EOF' > work/out/SDK/devices.xml
           <?xml version="1.0" encoding="UTF-8"?>
@@ -132,7 +158,7 @@ jobs:
           for dir in SDK GCCE Perl; do
             count=$(find "work/out/$dir" -type f | wc -l)
             if [ "$count" -eq 0 ]; then
-              echo "Komponen $dir tidak ikut dibundel di dalam s60v3.1_SDK.zip asli." > "work/out/$dir/README_STATUS.txt"
+              echo "Komponen $dir tidak ditemukan di dalam arsip installer." > "work/out/$dir/README_STATUS.txt"
             fi
           done
 
@@ -142,16 +168,16 @@ jobs:
 
           ls -lh work/dist/
 
-      - name: Update 3 File ZIP di GitHub Release (tag sdk1)
+      - name: Upload 3 File ZIP ke GitHub Release (tag sdk1)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: sdk1
           name: "Symbian S60v3.1 Portable (SDK, GCCE, Perl)"
           body: |
-            Hasil ekstraksi otomatis menggunakan `unshield` & `msitools`:
-            - `S60v3.1_SDK_Portable.zip` (Isi SDK `epoc32`, `devices.xml`, dan `set_env.bat`)
+            Hasil ekstraksi otomatis menjadi 3 paket portable:
+            - `S60v3.1_SDK_Portable.zip` (Isi SDK `epoc32`, `Examples`, `S60Ex`, `devices.xml`, dan `set_env.bat`)
             - `GCCE_Portable.zip` (Compiler `arm-none-symbianelf-gcc`)
-            - `Perl_Portable.zip` (ActivePerl portable)
+            - `Perl_Portable.zip` (ActivePerl 5.6.1.635 portable)
           files: |
             work/dist/S60v3.1_SDK_Portable.zip
             work/dist/GCCE_Portable.zip
