@@ -32,18 +32,17 @@ jobs:
 
       - name: Install Wine, Xvfb, dan 7-Zip
         run: |
-          sudo dpkg --add-architecture i386
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            wine wine32 wine64 xvfb p7zip-full binutils wget curl unzip
+            wine xvfb p7zip-full binutils wget curl unzip
 
       - name: Siapkan Direktori Kerja & Wine Prefix
         run: |
           mkdir -p work/wine work/installers work/extracted work/out work/dist
+          unset WINEARCH
           export WINEPREFIX="$PWD/work/wine"
-          export WINEARCH=win32
-          xvfb-run -a wineboot --init
-          wineserver -w
+          env -u WINEARCH xvfb-run -a wineboot --init
+          env -u WINEARCH wineserver -w
 
       - name: Siapkan File Installer (Repo / URL)
         env:
@@ -71,6 +70,7 @@ jobs:
 
       - name: Ekstrak dan Instal Komponen SDK, Perl, dan GCCE
         run: |
+          unset WINEARCH
           export WINEPREFIX="$PWD/work/wine"
           export WINEDEBUG=-all
 
@@ -86,8 +86,8 @@ jobs:
           for msi in work/installers/*.msi work/extracted/*/*.msi; do
             [ -f "$msi" ] || continue
             echo "Menginstal MSI: $msi"
-            xvfb-run -a wine msiexec /i "$msi" /qn || true
-            wineserver -w
+            env -u WINEARCH xvfb-run -a wine msiexec /i "$msi" /qn || true
+            env -u WINEARCH wineserver -w
           done
 
           # Jalankan installer .exe (SDK / GCCE) dengan Xvfb + silent flags + fallback ekstrak 7z
@@ -99,8 +99,8 @@ jobs:
                 echo "Memproses installer EXE: $exe"
                 mkdir -p "work/extracted/bin_${fname%.*}"
                 7z x -y "$exe" -o"work/extracted/bin_${fname%.*}" > /dev/null 2>&1 || true
-                xvfb-run -a wine "$exe" /S /v"/qn" > /dev/null 2>&1 || true
-                wineserver -w
+                env -u WINEARCH xvfb-run -a wine "$exe" /S /v"/qn" > /dev/null 2>&1 || true
+                env -u WINEARCH wineserver -w
                 ;;
             esac
           done
@@ -111,8 +111,8 @@ jobs:
             echo "Menjalankan sub-installer GCCE: $SUB_GCCE"
             mkdir -p work/extracted/sub_gcce
             7z x -y "$SUB_GCCE" -o"work/extracted/sub_gcce" > /dev/null 2>&1 || true
-            xvfb-run -a wine "$SUB_GCCE" /S > /dev/null 2>&1 || true
-            wineserver -w
+            env -u WINEARCH xvfb-run -a wine "$SUB_GCCE" /S > /dev/null 2>&1 || true
+            env -u WINEARCH wineserver -w
           fi
 
       - name: Kumpulkan dan Kemas EPOC32 & Perl Portable (Jika Tersedia)
