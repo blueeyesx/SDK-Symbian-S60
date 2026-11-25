@@ -54,9 +54,9 @@ jobs:
           xvfb-run -a wineboot --init
 
           if command -v wineserver >/dev/null 2>&1; then
-            wineserver -w || true
+            timeout 30s wineserver -w || true
           elif [ -x /usr/lib/wine/wineserver ]; then
-            /usr/lib/wine/wineserver -w || true
+            timeout 30s /usr/lib/wine/wineserver -w || true
           else
             sleep 3
           fi
@@ -167,11 +167,20 @@ jobs:
 
           wait_wine() {
             if command -v wineserver >/dev/null 2>&1; then
-              wineserver -w || true
+              timeout 45s wineserver -w || true
             elif [ -x /usr/lib/wine/wineserver ]; then
-              /usr/lib/wine/wineserver -w || true
+              timeout 45s /usr/lib/wine/wineserver -w || true
             else
               sleep 3
+            fi
+          }
+
+          cleanup_wine() {
+            pkill -f -i "setup\.exe|idriver|isbew|msiexec|wineserver|wine" >/dev/null 2>&1 || true
+            if command -v wineserver >/dev/null 2>&1; then
+              timeout 15s wineserver -k >/dev/null 2>&1 || true
+            elif [ -x /usr/lib/wine/wineserver ]; then
+              timeout 15s /usr/lib/wine/wineserver -k >/dev/null 2>&1 || true
             fi
           }
 
@@ -204,7 +213,7 @@ jobs:
             echo "Mengekstrak InstallShield CAB ($cab_idx): $hdr"
             mkdir -p "work/extracted/cab_${cab_idx}"
             unshield -d "work/extracted/cab_${cab_idx}" x "$hdr" > /dev/null 2>&1 || true
-            unshield -O -d "work/extracted/cab_${cab_idx}_old" x "$hdr" > /dev/null 2>&1 || true
+            timeout 30s unshield -O -d "work/extracted/cab_${cab_idx}_old" x "$hdr" > /dev/null 2>&1 || true
           done < <(find work/extracted -type f -iname "data1.hdr" -print0)
 
           # 4. Instal ActivePerl (.msi) via Wine silent untuk menghasilkan Perl Portable
@@ -269,8 +278,10 @@ jobs:
               sleep 4
             done
 
-            wait_wine
+            echo "Membersihkan sisa proses Wine agar tidak menggantung..."
+            cleanup_wine
             kill "$WATCHER_PID" "$OB_PID" "$XVFB_PID" 2>/dev/null || true
+            wait "$WATCHER_PID" "$OB_PID" "$XVFB_PID" 2>/dev/null || true
           fi
 
       - name: Kemas S60v3.1_SDK_Portable.zip Lengkap (~315 MB)
@@ -278,7 +289,6 @@ jobs:
           export WINEPREFIX="$PWD/work/wine"
           mkdir -p work/out/SDK_Full work/dist
 
-          # Cari direktori epoc32 terpasang untuk menentukan root folder SDK lengkap (epoc32, Examples, S60Ex, dll.)
           EPOC_DIR=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "epoc32" 2>/dev/null | head -n 1)
 
           if [ -z "$EPOC_DIR" ]; then
@@ -291,10 +301,8 @@ jobs:
           echo "Root SDK lengkap ditemukan di: $SDK_ROOT"
           ls -la "$SDK_ROOT"
 
-          # Salin seluruh isi root SDK lengkap (epoc32, Examples, S60Ex, S60Doc, dll.)
           cp -rf "$SDK_ROOT"/. work/out/SDK_Full/
 
-          # Pastikan folder penting S60Ex / Examples ikut tersalin jika berada di cab/folder terpisah
           for extra_dir in "S60Ex" "Examples" "S60Doc" "S60Tools"; do
             if [ ! -d "work/out/SDK_Full/$extra_dir" ]; then
               FOUND_EXTRA=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "$extra_dir" 2>/dev/null | head -n 1)
@@ -305,13 +313,11 @@ jobs:
             fi
           done
 
-          # Sertakan devices.xml jika ditemukan di Common Files\Symbian
           DEVICES_XML=$(find "$WINEPREFIX/drive_c" -type f -iname "devices.xml" 2>/dev/null | head -n 1)
           if [ -n "$DEVICES_XML" ]; then
             cp -f "$DEVICES_XML" work/out/SDK_Full/devices.xml
           fi
 
-          # Buat skrip lingkungan portable set_env.bat
           cat > work/out/SDK_Full/set_env.bat << 'EOF'
           @echo off
           set EPOCROOT=\Symbian\S60v3.1\
@@ -414,19 +420,16 @@ jobs:
           PERL_BYTES=$(stat -c%s "work/dist/Perl_Portable.zip")
           GCCE_BYTES=$(stat -c%s "work/dist/GCCE_Installer.zip")
 
-          # Pastikan S60v3.1_SDK_Portable.zip minimal 150 MB (target ~315 MB lengkap)
           if [ "$SDK_BYTES" -lt 157286400 ]; then
             echo "ERROR FATAL: Ukuran S60v3.1_SDK_Portable.zip terlalu kecil ($SDK_BYTES bytes). Isi SDK belum lengkap!"
             exit 1
           fi
 
-          # Pastikan Perl_Portable.zip minimal 5 MB (target ~8.16 MB)
           if [ "$PERL_BYTES" -lt 5242880 ]; then
             echo "ERROR FATAL: Ukuran Perl_Portable.zip terlalu kecil ($PERL_BYTES bytes)."
             exit 1
           fi
 
-          # Pastikan GCCE_Installer.zip minimal 5 MB (installer mentah asli, bukan stub 54 KB)
           if [ "$GCCE_BYTES" -lt 5242880 ]; then
             echo "ERROR FATAL: Ukuran GCCE_Installer.zip terlalu kecil ($GCCE_BYTES bytes)."
             exit 1
