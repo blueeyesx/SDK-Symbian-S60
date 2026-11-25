@@ -14,14 +14,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Tools Ekstraksi
+      - name: Install Tools Ekstraksi & Wine
         run: |
           sudo apt-get update
-          sudo apt-get install -y unshield p7zip-full msitools cabextract innoextract curl
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            unshield p7zip-full msitools cabextract innoextract curl unzip wine xvfb openbox xdotool
 
       - name: Download s60v3.1_SDK.zip dari MediaFire
         run: |
-          mkdir -p work/raw work/l1 work/l2 work/is1 work/is2 work/exe_ext work/msi work/out/SDK work/out/GCCE_Installer work/out/Perl work/dist
+          mkdir -p work/raw work/l1 work/l2 work/is1 work/is2 work/exe_ext work/msi work/gcce_raw work/gcce_ext work/wine work/out/SDK work/out/GCCE work/out/Perl work/dist
           MF_URL="https://www.mediafire.com/file/9uc7fjb2ynmxlud/s60v3.1_SDK.zip/file"
           DIRECT_URL=$(curl -sL -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" "$MF_URL" | grep -oE 'https://download[0-9]+\.mediafire\.com/[^"<> ]+' | head -n 1)
 
@@ -48,7 +49,7 @@ jobs:
             unshield -d "work/is1/pkg_$idx" x "$hdr" > /dev/null 2>&1 || true
           done < <(find work/l1 -type f -iname "data1.hdr" -print0)
 
-          # Tahap 3: Bongkar semua EXE di dalam hasil ekstraksi tahap 2 (misal SelfRegFiles3/setup.exe untuk GCCE)
+          # Tahap 3: Bongkar semua EXE di dalam hasil ekstraksi tahap 2
           eidx=0
           while IFS= read -r -d '' exe; do
             eidx=$((eidx + 1))
@@ -58,7 +59,7 @@ jobs:
             cabextract -d work/exe_ext/cab_$eidx "$exe" > /dev/null 2>&1 || true
           done < <(find work/is1 -type f -iname "*.exe" -print0)
 
-          # Tahap 4: Bongkar InstallShield dalam (SelfRegFiles2/data1.hdr untuk SDK & hasil bongkar setup.exe GCCE)
+          # Tahap 4: Bongkar InstallShield dalam
           iidx=0
           while IFS= read -r -d '' hdr2; do
             iidx=$((iidx + 1))
@@ -76,7 +77,7 @@ jobs:
             msiextract -C "work/msi/pkg_$midx" "$msi" > /dev/null 2>&1 || true
           done < <(find work/l1 work/is1 work/is2 work/exe_ext -type f -iname "*.msi" -print0)
 
-          # Tahap 6: Bongkar arsip ZIP/7Z bersarang (seperti Examples.zip)
+          # Tahap 6: Bongkar arsip ZIP/7Z bersarang
           zidx=0
           while IFS= read -r -d '' zf; do
             zidx=$((zidx + 1))
@@ -84,7 +85,104 @@ jobs:
             7z x "$zf" -owork/l2/nested_$zidx -y > /dev/null 2>&1 || true
           done < <(find work/is1 work/is2 work/exe_ext -type f \( -iname "*.zip" -o -iname "*.7z" \) -print0)
 
-      - name: Kumpulkan SDK, Perl Portable, dan Installer Mentah GCCE
+      - name: Unduh GCCE_Installer.zip dari Release sdk1 & Bongkar Menjadi GCCE Portable
+        run: |
+          export PATH="/usr/lib/wine:$PATH"
+          unset WINEARCH
+          export WINEPREFIX="$PWD/work/wine"
+          export WINEDEBUG=-all
+
+          GCCE_ZIP_URL="https://github.com/blueeyesx/SDK-Symbian-S60/releases/download/sdk1/GCCE_Installer.zip"
+          echo "Mengunduh GCCE_Installer.zip dari release sdk1..."
+          curl -L --retry 3 -o work/gcce_raw/GCCE_Installer.zip "$GCCE_ZIP_URL"
+          ls -lh work/gcce_raw/GCCE_Installer.zip
+
+          unzip -q -o work/gcce_raw/GCCE_Installer.zip -d work/gcce_ext/zip_content
+          ls -lh work/gcce_ext/zip_content/
+
+          # Coba ekstrak langsung arsip/installer di dalam GCCE_Installer.zip (7z / cabextract / innoextract / unzip)
+          for f in work/gcce_ext/zip_content/*; do
+            [ -f "$f" ] || continue
+            case "${f,,}" in
+              *.txt|*.md|*.nfo) continue ;;
+            esac
+            echo "Mencoba membongkar file installer GCCE: $f"
+            7z x "$f" -owork/gcce_ext/7z_out -y > /dev/null 2>&1 || true
+            cabextract -d work/gcce_ext/cab_out "$f" > /dev/null 2>&1 || true
+            innoextract -d work/gcce_ext/inno_out "$f" > /dev/null 2>&1 || true
+          done
+
+          # Jika compiler arm-none-symbianelf-gcc.exe belum muncul dari ekstraksi arsip, jalankan installer di Wine
+          GCCE_BIN_CHECK=$(find work/gcce_ext -type f -iname "arm-none-symbianelf-gcc.exe" | head -n 1)
+          if [ -z "$GCCE_BIN_CHECK" ]; then
+            echo "Menyiapkan Wine prefix dan menjalankan installer GCCE 3.4.3..."
+            mkdir -p "$WINEPREFIX/drive_c/GCCE"
+            xvfb-run -a wineboot --init || true
+            timeout 30s wineserver -w 2>/dev/null || timeout 30s /usr/lib/wine/wineserver -w 2>/dev/null || true
+
+            GCCE_EXE_TARGET=$(find work/gcce_ext/zip_content -type f \( -iname "*.exe" -o -iname "*.msi" \) | head -n 1)
+            if [ -n "$GCCE_EXE_TARGET" ]; then
+              export DISPLAY=:99
+              Xvfb :99 -screen 0 1024x768x16 >/dev/null 2>&1 &
+              XVFB_PID=$!
+              sleep 2
+              openbox >/dev/null 2>&1 &
+              OB_PID=$!
+              sleep 1
+
+              case "${GCCE_EXE_TARGET,,}" in
+                *.msi)
+                  timeout 180s wine msiexec /i "$GCCE_EXE_TARGET" TARGETDIR="C:\\GCCE" INSTALLDIR="C:\\GCCE" /qn || true
+                  ;;
+                *)
+                  wine "$GCCE_EXE_TARGET" /S /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="C:\\GCCE" >/dev/null 2>&1 &
+                  sleep 4
+                  for i in $(seq 1 90); do
+                    if ! pgrep -f -i "setup|csl|gcce|arm-none|msiexec|isbew|idriver" >/dev/null 2>&1; then
+                      break
+                    fi
+                    for win_id in $(xdotool search --onlyvisible --name "" 2>/dev/null); do
+                      xdotool windowactivate --sync "$win_id" >/dev/null 2>&1 || true
+                      xdotool key --window "$win_id" Up >/dev/null 2>&1 || true
+                      xdotool key --window "$win_id" alt+a >/dev/null 2>&1 || true
+                      xdotool key --window "$win_id" alt+n >/dev/null 2>&1 || true
+                      xdotool key --window "$win_id" alt+i >/dev/null 2>&1 || true
+                      xdotool key --window "$win_id" alt+y >/dev/null 2>&1 || true
+                      xdotool key --window "$win_id" Return >/dev/null 2>&1 || true
+                    done
+                    sleep 3
+                  done
+                  ;;
+              esac
+
+              pkill -f -i "setup|csl|gcce|arm-none|msiexec|isbew|idriver|wineserver|wine" >/dev/null 2>&1 || true
+              timeout 15s wineserver -k 2>/dev/null || timeout 15s /usr/lib/wine/wineserver -k 2>/dev/null || true
+              kill "$OB_PID" "$XVFB_PID" 2>/dev/null || true
+              wait "$OB_PID" "$XVFB_PID" 2>/dev/null || true
+            fi
+          fi
+
+          # Kumpulkan hasil GCCE Portable ke work/out/GCCE
+          GCCE_EXE=$(find work/gcce_ext "$WINEPREFIX/drive_c" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)
+          if [ -n "$GCCE_EXE" ]; then
+            CUR_DIR=$(dirname "$GCCE_EXE")
+            while [ "$CUR_DIR" != "/" ] && [ "$(basename "$CUR_DIR" | tr '[:upper:]' '[:lower:]')" = "bin" ]; do
+              CUR_DIR=$(dirname "$CUR_DIR")
+            done
+            GCCE_ROOT="$CUR_DIR"
+            echo "GCCE Portable root ditemukan di: $GCCE_ROOT"
+            cp -rf "$GCCE_ROOT"/. work/out/GCCE/
+          else
+            echo "Fallback: menyalin file hasil ekstraksi GCCE ke work/out/GCCE/"
+            cp -rf work/gcce_ext/zip_content/. work/out/GCCE/ 2>/dev/null || true
+            for sub in 7z_out cab_out inno_out; do
+              if [ -d "work/gcce_ext/$sub" ] && [ -n "$(ls -A "work/gcce_ext/$sub" 2>/dev/null)" ]; then
+                cp -rf "work/gcce_ext/$sub"/. work/out/GCCE/
+              fi
+            done
+          fi
+
+      - name: Kumpulkan SDK & Perl Portable
         run: |
           # 1. Gabungkan seluruh folder epoc32 ke out/SDK/epoc32
           mkdir -p work/out/SDK/epoc32
@@ -111,54 +209,15 @@ jobs:
             cp -rf "$PERL_ROOT"/. work/out/Perl/
           fi
 
-          # 3. Cari file installer mentah GCCE (> 5 MB) tanpa membongkarnya menjadi portable
-          GCCE_INSTALLER=$(find work/l1 work/is1 work/is2 work/exe_ext work/msi work/l2 -type f -size +5M \( \
-            -iname "*csl*.exe" -o \
-            -iname "*gcce*.exe" -o \
-            -iname "*symbianelf*.exe" -o \
-            -iname "*arm-none*.exe" -o \
-            -iname "*2005q1c*.exe" -o \
-            -iname "*2006q*.exe" -o \
-            -iname "*2007q*.exe" -o \
-            -iname "*csl*.msi" -o \
-            -iname "*gcce*.msi" \
-          \) 2>/dev/null | head -n 1)
-
-          # Fallback: jika nama file installer GCCE generik (misal setup.exe di dalam SelfRegFiles3 / subfolder GCCE)
-          if [ -z "$GCCE_INSTALLER" ]; then
-            GCCE_INSTALLER=$(find work/is1 work/exe_ext work/l2 -type f -size +5M \( \
-              -iname "*setup*.exe" -o -iname "*.msi" \
-            \) ! -iname "idriver*.exe" ! -iname "isbew*.exe" ! -iname "unins*.exe" \
-              -printf "%s %p\n" 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-)
-          fi
-
-          if [ -n "$GCCE_INSTALLER" ] && [ -f "$GCCE_INSTALLER" ]; then
-            GCCE_FNAME=$(basename "$GCCE_INSTALLER")
-            GCCE_FSIZE=$(du -h "$GCCE_INSTALLER" | cut -f1)
-            echo "Menyalin installer mentah GCCE: $GCCE_INSTALLER ($GCCE_FNAME, $GCCE_FSIZE)"
-            cp -f "$GCCE_INSTALLER" "work/out/GCCE_Installer/$GCCE_FNAME"
-            cat > work/out/GCCE_Installer/README.txt << EOF
-          GCCE / CSL Arm Toolchain Raw Installer
-          =======================================
-          Installer File : $GCCE_FNAME
-          Ukuran File    : $GCCE_FSIZE
-          Catatan        : File mentah installer GCCE (tidak dipaksa portable).
-                           Jalankan langsung di Windows atau Winlator.
-          EOF
-          else
-            echo "PERINGATAN: File installer mentah GCCE (> 5 MB) tidak ditemukan."
-            find work/is1 work/exe_ext work/is2 -type f -size +1M -exec ls -lh {} +
-          fi
-
           SDK_COUNT=$(find work/out/SDK/epoc32 -type f 2>/dev/null | wc -l)
+          GCCE_COUNT=$(find work/out/GCCE -type f 2>/dev/null | wc -l)
           PERL_COUNT=$(find work/out/Perl -type f 2>/dev/null | wc -l)
-          GCCE_COUNT=$(find work/out/GCCE_Installer -type f 2>/dev/null | wc -l)
 
           echo "=========================================="
           echo "HASIL EKSTRAKSI:"
-          echo "SDK (epoc32)   : $SDK_COUNT file"
-          echo "Perl           : $PERL_COUNT file"
-          echo "GCCE Installer : $GCCE_COUNT file"
+          echo "SDK (epoc32) : $SDK_COUNT file"
+          echo "GCCE         : $GCCE_COUNT file"
+          echo "Perl         : $PERL_COUNT file"
           echo "=========================================="
 
           if [ "$SDK_COUNT" -lt 50 ]; then
@@ -181,7 +240,17 @@ jobs:
           </devices>
           EOF
 
-          for dir in SDK GCCE_Installer Perl; do
+          cat << 'EOF' > work/out/GCCE/INFO_GCCE_3.4.3.txt
+          GCCE Toolchain (GCC 3.4.3) - Portable Package
+          ===============================================
+          Compiler   : arm-none-symbianelf-gcc (GCC 3.4.3 / CodeSourcery ARM 2005-q1c)
+          Target OS  : Symbian OS v9.1 / v9.2 (S60 3rd Edition FP1 / S60v3.1)
+          Target ABI : GCCE (ARM EABI / ARMV5)
+          Penggunaan : Ekstrak ke direktori GCCE (misalnya C:\GCCE atau folder portable Anda)
+                       dan pastikan folder bin-nya masuk ke PATH saat kompilasi (abld / make).
+          EOF
+
+          for dir in SDK GCCE Perl; do
             count=$(find "work/out/$dir" -type f | wc -l)
             if [ "$count" -eq 0 ]; then
               echo "Komponen $dir tidak ditemukan di dalam arsip installer." > "work/out/$dir/README_STATUS.txt"
@@ -189,22 +258,27 @@ jobs:
           done
 
           (cd work/out/SDK && 7z a -tzip -mx=5 "../../dist/S60v3.1_SDK_Portable.zip" ./* > /dev/null)
-          (cd work/out/GCCE_Installer && 7z a -tzip -mx=5 "../../dist/GCCE_Installer.zip" ./* > /dev/null)
+          (cd work/out/GCCE && 7z a -tzip -mx=5 "../../dist/GCCE_Portable.zip" ./* > /dev/null)
           (cd work/out/Perl && 7z a -tzip -mx=5 "../../dist/Perl_Portable.zip" ./* > /dev/null)
 
           ls -lh work/dist/
 
-      - name: Upload 3 File ZIP ke GitHub Release (tag sdk1)
+      - name: Upload 3 File ZIP ke GitHub Release Terbaru (Tag Unik per Build)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: sdk1
-          name: "Symbian S60v3.1 Portable (SDK, Perl & GCCE Installer)"
+          tag_name: portable-sdk-r${{ github.run_number }}
+          name: "Symbian S60v3.1 Portable SDK, Perl & GCCE 3.4.3 (Build #${{ github.run_number }})"
           body: |
-            Hasil ekstraksi otomatis:
-            - `S60v3.1_SDK_Portable.zip` (Isi SDK `epoc32`, `Examples`, `S60Ex`, `devices.xml`, dan `set_env.bat`)
-            - `Perl_Portable.zip` (ActivePerl 5.6.1.635 portable)
-            - `GCCE_Installer.zip` (File installer mentah GCCE untuk diinstal langsung)
+            Hasil ekstraksi otomatis menjadi 3 paket portable lengkap:
+            - **`S60v3.1_SDK_Portable.zip`** (Isi SDK `epoc32`, `Examples`, `S60Ex`, `devices.xml`, dan `set_env.bat`)
+            - **`Perl_Portable.zip`** (ActivePerl 5.6.1.635 portable)
+            - **`GCCE_Portable.zip`** (Toolchain **GCCE 3.4.3** / `arm-none-symbianelf` versi portable)
+
+            ### Informasi Tambahan GCCE Versi 3.4.3
+            - **Rilis / Basis Toolchain:** GCC **3.4.3** (umumnya paket *CodeSourcery ARM 2005-q1c* untuk target `arm-none-symbianelf`).
+            - **Kompatibilitas Platform:** Digunakan untuk kompilasi target hardware **GCCE** pada **Symbian OS v9.1 / v9.2 (S60 3rd Edition / S60v3.1)**, baik di Windows maupun Winlator.
+            - **Catatan Penggunaan:** Ekstrak `GCCE_Portable.zip` ke lokasi tujuan (misalnya `C:\GCCE` atau folder portable Anda) dan arahkan `PATH` ke folder `bin` milik GCCE sebelum menjalankan `bldmake` / `abld build gcce urel` atau `urel`.
           files: |
             work/dist/S60v3.1_SDK_Portable.zip
+            work/dist/GCCE_Portable.zip
             work/dist/Perl_Portable.zip
-            work/dist/GCCE_Installer.zip
