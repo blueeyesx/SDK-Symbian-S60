@@ -38,11 +38,21 @@ jobs:
 
       - name: Siapkan Direktori Kerja & Wine Prefix
         run: |
-          mkdir -p work/wine work/installers work/extracted work/out work/dist
+          export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
           export WINEPREFIX="$PWD/work/wine"
-          env -u WINEARCH xvfb-run -a wineboot --init
-          env -u WINEARCH wineserver -w
+          export WINEDEBUG=-all
+
+          mkdir -p work/wine work/installers work/extracted work/out work/dist
+          xvfb-run -a wineboot --init
+
+          if command -v wineserver >/dev/null 2>&1; then
+            wineserver -w
+          elif [ -x /usr/lib/wine/wineserver ]; then
+            /usr/lib/wine/wineserver -w
+          else
+            sleep 3
+          fi
 
       - name: Siapkan File Installer (Repo / URL)
         env:
@@ -55,24 +65,47 @@ jobs:
             \( -iname "*.exe" -o -iname "*.zip" -o -iname "*.7z" -o -iname "*.msi" \) \
             -exec cp -n {} work/installers/ \; || true
 
+          download_file() {
+            local url="$1"
+            local fallback="$2"
+            local fname
+            fname=$(basename "${url%%\?*}")
+            case "$fname" in
+              *.*) ;;
+              *) fname="$fallback" ;;
+            esac
+            echo "Mengunduh $fname ..."
+            wget -q -O "work/installers/$fname" "$url"
+          }
+
           # Unduh dari input URL jika diisi
-          if [ -n "$SDK_URL" ]; then
-            wget -q -O work/installers/s60_sdk_installer.exe "$SDK_URL"
-          fi
-          if [ -n "$PERL_URL" ]; then
-            wget -q -O work/installers/perl_561_installer.msi "$PERL_URL"
-          fi
-          if [ -n "$GCCE_URL" ]; then
-            wget -q -O work/installers/gcce_installer.exe "$GCCE_URL"
-          fi
+          [ -n "$SDK_URL" ] && download_file "$SDK_URL" "s60_sdk_installer.exe"
+          [ -n "$PERL_URL" ] && download_file "$PERL_URL" "perl_561_installer.msi"
+          [ -n "$GCCE_URL" ] && download_file "$GCCE_URL" "gcce_installer.exe"
 
           ls -lh work/installers/
 
+          if [ -z "$(ls -A work/installers)" ]; then
+            echo "ERROR: Tidak ada file installer di repository maupun input URL."
+            exit 1
+          fi
+
       - name: Ekstrak dan Instal Komponen SDK, Perl, dan GCCE
         run: |
+          export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
           export WINEPREFIX="$PWD/work/wine"
           export WINEDEBUG=-all
+
+          wait_wine() {
+            if command -v wineserver >/dev/null 2>&1; then
+              wineserver -w || true
+            elif [ -x /usr/lib/wine/wineserver ]; then
+              /usr/lib/wine/wineserver -w || true
+            else
+              sleep 3
+            fi
+          }
 
           # Ekstrak semua arsip zip/7z di work/installers ke work/extracted
           for archive in work/installers/*.zip work/installers/*.7z; do
@@ -86,8 +119,8 @@ jobs:
           for msi in work/installers/*.msi work/extracted/*/*.msi; do
             [ -f "$msi" ] || continue
             echo "Menginstal MSI: $msi"
-            env -u WINEARCH xvfb-run -a wine msiexec /i "$msi" /qn || true
-            env -u WINEARCH wineserver -w
+            xvfb-run -a wine msiexec /i "$msi" /qn || true
+            wait_wine
           done
 
           # Jalankan installer .exe (SDK / GCCE) dengan Xvfb + silent flags + fallback ekstrak 7z
@@ -99,8 +132,8 @@ jobs:
                 echo "Memproses installer EXE: $exe"
                 mkdir -p "work/extracted/bin_${fname%.*}"
                 7z x -y "$exe" -o"work/extracted/bin_${fname%.*}" > /dev/null 2>&1 || true
-                env -u WINEARCH xvfb-run -a wine "$exe" /S /v"/qn" > /dev/null 2>&1 || true
-                env -u WINEARCH wineserver -w
+                xvfb-run -a wine "$exe" /S /v"/qn" > /dev/null 2>&1 || true
+                wait_wine
                 ;;
             esac
           done
@@ -111,8 +144,8 @@ jobs:
             echo "Menjalankan sub-installer GCCE: $SUB_GCCE"
             mkdir -p work/extracted/sub_gcce
             7z x -y "$SUB_GCCE" -o"work/extracted/sub_gcce" > /dev/null 2>&1 || true
-            env -u WINEARCH xvfb-run -a wine "$SUB_GCCE" /S > /dev/null 2>&1 || true
-            env -u WINEARCH wineserver -w
+            xvfb-run -a wine "$SUB_GCCE" /S > /dev/null 2>&1 || true
+            wait_wine
           fi
 
       - name: Kumpulkan dan Kemas EPOC32 & Perl Portable (Jika Tersedia)
