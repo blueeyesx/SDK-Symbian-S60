@@ -1,0 +1,1 @@
+# SDK-Symbian-S60
