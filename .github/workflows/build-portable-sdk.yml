@@ -1,90 +1,181 @@
-name: Build Portable Symbian S60v3.1 SDK
+name: Build Portable Symbian S60 SDK
 
 on:
   workflow_dispatch:
-
-permissions:
-  contents: write
+    inputs:
+      sdk_url:
+        description: 'URL Installer SDK Symbian S60 (opsional jika file sudah ada di repo)'
+        required: false
+        default: ''
+      perl_url:
+        description: 'URL Installer ActivePerl 5.6.1 (opsional jika file sudah ada di repo)'
+        required: false
+        default: ''
+      gcce_url:
+        description: 'URL Installer GCCE / CSL Arm Toolchain (opsional jika file sudah ada di repo)'
+        required: false
+        default: ''
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-portable-sdk.yml'
+      - 'installers/**'
 
 jobs:
-  pack-portable-gcce:
+  build-portable:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Install Wine 32-bit, Xvfb, dan Unshield
+      - name: Install Wine, Xvfb, dan 7-Zip
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y unshield p7zip-full curl xvfb wine wine32 wine64
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            wine wine32 wine64 xvfb p7zip-full binutils wget curl unzip
 
-      - name: Download s60v3.1_SDK.zip dari MediaFire
+      - name: Siapkan Direktori Kerja & Wine Prefix
         run: |
-          mkdir -p work/raw work/l1 work/is1 work/wine work/out/GCCE work/dist
-          MF_URL="https://www.mediafire.com/file/9uc7fjb2ynmxlud/s60v3.1_SDK.zip/file"
-          DIRECT_URL=$(curl -sL -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" "$MF_URL" | grep -oE 'https://download[0-9]+\.mediafire\.com/[^"<> ]+' | head -n 1)
+          mkdir -p work/wine work/installers work/extracted work/out work/dist
+          export WINEPREFIX="$PWD/work/wine"
+          export WINEARCH=win32
+          xvfb-run -a wineboot --init
+          wineserver -w
 
-          if [ -z "$DIRECT_URL" ]; then
-            echo "Gagal mengambil direct download link dari MediaFire."
-            exit 1
+      - name: Siapkan File Installer (Repo / URL)
+        env:
+          SDK_URL: ${{ inputs.sdk_url }}
+          PERL_URL: ${{ inputs.perl_url }}
+          GCCE_URL: ${{ inputs.gcce_url }}
+        run: |
+          # Salin installer jika tersedia di dalam repository
+          find . -maxdepth 3 -not -path './work*' -not -path './.git*' \
+            \( -iname "*.exe" -o -iname "*.zip" -o -iname "*.7z" -o -iname "*.msi" \) \
+            -exec cp -n {} work/installers/ \; || true
+
+          # Unduh dari input URL jika diisi
+          if [ -n "$SDK_URL" ]; then
+            wget -q -O work/installers/s60_sdk_installer.exe "$SDK_URL"
+          fi
+          if [ -n "$PERL_URL" ]; then
+            wget -q -O work/installers/perl_561_installer.msi "$PERL_URL"
+          fi
+          if [ -n "$GCCE_URL" ]; then
+            wget -q -O work/installers/gcce_installer.exe "$GCCE_URL"
           fi
 
-          curl -L --retry 3 -o work/raw/s60v3.1_SDK.zip "$DIRECT_URL"
-          ls -lh work/raw/s60v3.1_SDK.zip
+          ls -lh work/installers/
 
-      - name: Ekstrak Installer GCCE via Wine 32-bit
+      - name: Ekstrak dan Instal Komponen SDK, Perl, dan GCCE
         run: |
-          # 1. Ekstrak ZIP utama & bongkar pembungkus luar InstallShield
-          7z x work/raw/s60v3.1_SDK.zip -owork/l1 -y > /dev/null
-          HDR_FILE=$(find work/l1 -type f -iname "data1.hdr" | head -n 1)
-          unshield -d work/is1 x "$HDR_FILE" > /dev/null
-
-          # 2. Cari SelfRegFiles3/setup.exe (CSL Arm Toolchain / GCCE)
-          SETUP_EXE=$(find work/is1 -type f -iname "setup.exe" | head -n 1)
-          if [ -z "$SETUP_EXE" ]; then
-            echo "ERROR: setup.exe tidak ditemukan di hasil unshield."
-            find work/is1 -maxdepth 3
-            exit 1
-          fi
-
-          echo "Installer ditemukan: $SETUP_EXE"
-          ls -lh "$SETUP_EXE"
-          file "$SETUP_EXE"
-
-          # 3. Inisialisasi Wine & jalankan silent install Wise (/S)
           export WINEPREFIX="$PWD/work/wine"
           export WINEDEBUG=-all
-          xvfb-run -a wineboot --init
-          sleep 3
 
-          echo "Menjalankan silent install mode Wise (/S)..."
-          timeout 180 xvfb-run -a wine "$SETUP_EXE" /S || true
-          sleep 5
+          # Ekstrak semua arsip zip/7z di work/installers ke work/extracted
+          for archive in work/installers/*.zip work/installers/*.7z; do
+            [ -f "$archive" ] || continue
+            base=$(basename "$archive" | sed 's/\.[^.]*$//')
+            mkdir -p "work/extracted/$base"
+            7z x -y "$archive" -o"work/extracted/$base" > /dev/null || true
+          done
 
-          # Fallback jika memakai wrapper InstallShield
-          GCCE_CHECK=$(find "$WINEPREFIX/drive_c" -type f -iname "arm-none-symbianelf-gcc.exe" | head -n 1)
-          if [ -z "$GCCE_CHECK" ]; then
-            echo "Mencoba fallback silent install mode InstallShield (/s /v/qn)..."
-            timeout 180 xvfb-run -a wine "$SETUP_EXE" /s /v"/qn" || true
-            sleep 5
+          # Jalankan installer .msi (misalnya ActivePerl 5.6.1) secara silent
+          for msi in work/installers/*.msi work/extracted/*/*.msi; do
+            [ -f "$msi" ] || continue
+            echo "Menginstal MSI: $msi"
+            xvfb-run -a wine msiexec /i "$msi" /qn || true
+            wineserver -w
+          done
+
+          # Jalankan installer .exe (SDK / GCCE) dengan Xvfb + silent flags + fallback ekstrak 7z
+          for exe in work/installers/*.exe work/extracted/*/*.exe; do
+            [ -f "$exe" ] || continue
+            fname=$(basename "$exe")
+            case "${fname,,}" in
+              *setup*.exe|*sdk*.exe|*gcce*.exe|*csl*.exe|*arm*.exe|*perl*.exe)
+                echo "Memproses installer EXE: $exe"
+                mkdir -p "work/extracted/bin_${fname%.*}"
+                7z x -y "$exe" -o"work/extracted/bin_${fname%.*}" > /dev/null 2>&1 || true
+                xvfb-run -a wine "$exe" /S /v"/qn" > /dev/null 2>&1 || true
+                wineserver -w
+                ;;
+            esac
+          done
+
+          # Jika ada sub-installer GCCE di dalam hasil ekstrak SDK, jalankan juga
+          SUB_GCCE=$(find work/extracted -type f \( -iname "*csl*arm*.exe" -o -iname "*gcce*.exe" -o -iname "*2005q1c*.exe" \) | head -n 1)
+          if [ -n "$SUB_GCCE" ]; then
+            echo "Menjalankan sub-installer GCCE: $SUB_GCCE"
+            mkdir -p work/extracted/sub_gcce
+            7z x -y "$SUB_GCCE" -o"work/extracted/sub_gcce" > /dev/null 2>&1 || true
+            xvfb-run -a wine "$SUB_GCCE" /S > /dev/null 2>&1 || true
+            wineserver -w
           fi
 
-      - name: Kumpulkan dan Kemas GCCE_Portable.zip
+      - name: Kumpulkan dan Kemas EPOC32 & Perl Portable (Jika Tersedia)
         run: |
           export WINEPREFIX="$PWD/work/wine"
-          GCCE_EXE=$(find "$WINEPREFIX/drive_c" -type f -iname "arm-none-symbianelf-gcc.exe" | head -n 1)
+
+          # Kemas EPOC32 jika ditemukan
+          EPOC_DIR=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "epoc32" 2>/dev/null | head -n 1)
+          if [ -n "$EPOC_DIR" ]; then
+            echo "EPOC32 ditemukan di: $EPOC_DIR"
+            mkdir -p work/out/EPOC32
+            cp -rf "$EPOC_DIR"/. work/out/EPOC32/
+            (cd work/out/EPOC32 && 7z a -tzip -mx=5 "../../dist/EPOC32_Portable.zip" ./* > /dev/null)
+          fi
+
+          # Kemas Perl 5.6.1 jika ditemukan
+          PERL_EXE=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "perl.exe" 2>/dev/null | head -n 1)
+          if [ -n "$PERL_EXE" ]; then
+            PERL_ROOT=$(dirname "$(dirname "$PERL_EXE")")
+            echo "Perl ditemukan di: $PERL_ROOT"
+            mkdir -p work/out/Perl
+            cp -rf "$PERL_ROOT"/. work/out/Perl/
+            (cd work/out/Perl && 7z a -tzip -mx=5 "../../dist/Perl_5.6.1_Portable.zip" ./* > /dev/null)
+          fi
+
+      - name: Kumpulkan dan Kemas GCCE Portable
+        id: pack_gcce
+        run: |
+          export WINEPREFIX="$PWD/work/wine"
+
+          # Cari binary utama di drive_c maupun folder work
+          GCCE_EXE=$(find "$WINEPREFIX/drive_c" "$PWD/work" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)
 
           if [ -z "$GCCE_EXE" ]; then
-            echo "ERROR: arm-none-symbianelf-gcc.exe tidak ditemukan di drive_c Wine."
-            find "$WINEPREFIX/drive_c" -maxdepth 4
+            echo "ERROR: arm-none-symbianelf-gcc.exe tidak ditemukan di drive_c Wine maupun folder work."
+            echo "Daftar file .exe di work/:"
+            find "$PWD/work" -maxdepth 4 -iname "*.exe"
             exit 1
           fi
 
           GCCE_ROOT=$(dirname "$(dirname "$GCCE_EXE")")
-          echo "Menyalin GCCE dari: $GCCE_ROOT"
+          echo "GCCE ditemukan di: $GCCE_ROOT"
+
+          # Deteksi versi GCCE dari struktur folder lib/gcc/arm-none-symbianelf/<versi>
+          GCCE_VER=$(ls -1 "$GCCE_ROOT/lib/gcc/arm-none-symbianelf/" 2>/dev/null | head -n 1)
+          if [ -z "$GCCE_VER" ]; then
+            GCCE_VER=$(strings "$GCCE_EXE" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          fi
+          GCCE_VER=${GCCE_VER:-unknown}
+
+          # Deteksi tag rilis CodeSourcery jika ada (contoh: 2005-q1c)
+          CSL_TAG=$(strings "$GCCE_EXE" | grep -Eo 'CodeSourcery ARM [A-Za-z0-9 ]+' | head -n 1)
+
+          echo "Versi GCCE terdeteksi: $GCCE_VER ($CSL_TAG)"
+
+          mkdir -p work/out/GCCE work/dist
           cp -rf "$GCCE_ROOT"/. work/out/GCCE/
+
+          # Simpan info versi di dalam paket portable
+          {
+            echo "GCCE Version : $GCCE_VER"
+            [ -n "$CSL_TAG" ] && echo "Toolchain    : $CSL_TAG"
+          } > work/out/GCCE/VERSION.txt
 
           GCCE_COUNT=$(find work/out/GCCE -type f | wc -l)
           echo "Total file GCCE berhasil diekstrak: $GCCE_COUNT file"
@@ -94,12 +185,17 @@ jobs:
             exit 1
           fi
 
-          (cd work/out/GCCE && 7z a -tzip -mx=5 ../../dist/GCCE_Portable.zip ./* > /dev/null)
-          ls -lh work/dist/GCCE_Portable.zip
+          ZIP_NAME="GCCE_${GCCE_VER}_Portable.zip"
+          (cd work/out/GCCE && 7z a -tzip -mx=5 "../../dist/$ZIP_NAME" ./* > /dev/null)
 
-      - name: Update GCCE_Portable.zip di GitHub Release (tag sdk1)
-        uses: softprops/action-gh-release@v2
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "GCCE_ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+
+          ls -lh "work/dist/$ZIP_NAME"
+
+      - name: Upload Portable SDK Artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: sdk1
-          files: |
-            work/dist/GCCE_Portable.zip
+          name: Symbian-S60-Portable-SDK
+          path: work/dist/*.zip
+          if-no-files-found: error
