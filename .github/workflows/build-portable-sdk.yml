@@ -30,11 +30,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Install Wine, Xvfb, 7-Zip, dan Unshield
+      - name: Install Wine, Xvfb, xdotool, 7-Zip, dan Unshield
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            wine xvfb p7zip-full unshield binutils wget curl unzip python3
+            wine xvfb xdotool p7zip-full unshield binutils wget curl unzip python3
 
       - name: Siapkan Direktori Kerja & Wine Prefix
         run: |
@@ -177,7 +177,7 @@ jobs:
             7z x -y "$archive" -o"work/extracted/$base" > /dev/null || true
           done
 
-          # 2. Ekstrak semua installer .exe memakai 7z (untuk membongkar self-extracting archive)
+          # 2. Ekstrak semua installer .exe awal memakai 7z (untuk membongkar self-extracting archive)
           idx=0
           while IFS= read -r -d '' exe; do
             fname=$(basename "$exe")
@@ -190,7 +190,7 @@ jobs:
             7z x -y "$exe" -o"work/extracted/exe_${idx}_${fname%.*}" > /dev/null 2>&1 || true
           done < <(find work/installers work/extracted -maxdepth 3 -type f -iname "*.exe" -print0)
 
-          # 3. Bongkar arsip InstallShield CAB (data1.hdr) jika ada menggunakan unshield
+          # 3. Bongkar arsip InstallShield CAB (data1.hdr) menggunakan unshield
           cab_idx=0
           while IFS= read -r -d '' hdr; do
             cab_idx=$((cab_idx + 1))
@@ -199,34 +199,71 @@ jobs:
             unshield -d "work/extracted/cab_${cab_idx}" x "$hdr" > /dev/null 2>&1 || true
           done < <(find work/extracted -type f -iname "data1.hdr" -print0)
 
-          # 4. Ekstrak sub-installer / sub-arsip tahap kedua (misalnya csl-gcc.exe di dalam SDK)
-          sub_idx=0
-          while IFS= read -r -d '' sub; do
-            sub_idx=$((sub_idx + 1))
-            echo "Mengekstrak sub-paket ($sub_idx): $sub"
-            mkdir -p "work/extracted/sub_${sub_idx}"
-            7z x -y "$sub" -o"work/extracted/sub_${sub_idx}" > /dev/null 2>&1 || true
-          done < <(find work/extracted -type f \( -iname "*csl*.exe" -o -iname "*gcce*.exe" -o -iname "*2005q1c*.exe" -o -iname "*arm*.exe" -o -iname "*.zip" -o -iname "*.7z" \) -print0)
+          echo "=== Daftar semua file .exe dan .msi di dalam work/extracted ==="
+          find work/extracted -type f \( -iname "*.exe" -o -iname "*.msi" \)
 
-          # 5. Jalankan installer .msi (misalnya ActivePerl 5.6.1) via Wine silent
+          # 4. Jalankan installer .msi (misalnya ActivePerl 5.6.1) via Wine silent
           while IFS= read -r -d '' msi; do
             echo "Menginstal MSI via Wine: $msi"
             timeout 180s xvfb-run -a wine msiexec /i "$msi" /qn || true
             wait_wine
           done < <(find work/installers work/extracted -type f -iname "*.msi" -print0)
 
-          # 6. Jika arm-none-symbianelf-gcc.exe belum ditemukan, jalankan installer EXE via Wine silent
-          if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
-            while IFS= read -r -d '' exe; do
-              fname=$(basename "$exe")
-              case "${fname,,}" in
-                *setup*.exe|*sdk*.exe|*gcce*.exe|*csl*.exe|*arm*.exe|*s60*.exe)
-                  echo "Menjalankan installer EXE via Wine: $exe"
-                  timeout 180s xvfb-run -a wine "$exe" /S /v"/qn" > /dev/null 2>&1 || true
-                  wait_wine
-                  ;;
-              esac
-            done < <(find work/installers work/extracted -maxdepth 3 -type f -iname "*.exe" -print0)
+          # 5. Proses SEMUA sub-installer .exe di dalam cab_* (seperti installer GCCE/CSL Arm Toolchain)
+          sub_idx=0
+          while IFS= read -r -d '' sub_exe; do
+            fname=$(basename "$sub_exe")
+            case "${fname,,}" in
+              unins*.exe|isuninst.exe|setup.exe) continue ;;
+            esac
+            sub_idx=$((sub_idx + 1))
+            echo "Memproses sub-installer EXE ($sub_idx): $sub_exe"
+
+            # Coba bongkar dengan 7z terlebih dahulu
+            mkdir -p "work/extracted/sub_exe_${sub_idx}"
+            7z x -y "$sub_exe" -o"work/extracted/sub_exe_${sub_idx}" > /dev/null 2>&1 || true
+
+            # Jika arm-none-symbianelf-gcc.exe belum ada, jalankan installer dengan flag silent bersih (/S untuk NSIS)
+            if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
+              echo "Menjalankan sub-installer via Wine (/S): $sub_exe"
+              timeout 180s xvfb-run -a wine "$sub_exe" /S > /dev/null 2>&1 || true
+              wait_wine
+            fi
+
+            # Fallback flag silent InstallShield (/s) jika /S belum menghasilkan binary GCCE
+            if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
+              echo "Menjalankan sub-installer via Wine (/s): $sub_exe"
+              timeout 180s xvfb-run -a wine "$sub_exe" /s > /dev/null 2>&1 || true
+              wait_wine
+            fi
+          done < <(find work/extracted/cab_* -type f -iname "*.exe" 2>/dev/null -print0)
+
+          # 6. Jalankan setup.exe utama SDK via Xvfb + xdotool auto-wizard agar EPOC32 & komponen SDK terinstal utuh
+          SDK_SETUP=$(find work/extracted -maxdepth 3 -type f -iname "setup.exe" | head -n 1)
+          if [ -n "$SDK_SETUP" ]; then
+            echo "Menjalankan installer utama SDK dengan auto-wizard: $SDK_SETUP"
+            export DISPLAY=:99
+            Xvfb :99 -screen 0 1024x768x16 >/dev/null 2>&1 &
+            XVFB_PID=$!
+            sleep 2
+
+            wine "$SDK_SETUP" >/dev/null 2>&1 &
+            WINE_PID=$!
+
+            for i in $(seq 1 45); do
+              if ! kill -0 "$WINE_PID" 2>/dev/null; then
+                break
+              fi
+              xdotool key Return >/dev/null 2>&1 || true
+              sleep 1
+              xdotool key alt+y >/dev/null 2>&1 || true
+              sleep 1
+              xdotool key alt+n >/dev/null 2>&1 || true
+              sleep 2
+            done
+
+            wait_wine
+            kill "$XVFB_PID" 2>/dev/null || true
           fi
 
       - name: Kumpulkan dan Kemas EPOC32 & Perl Portable (Jika Tersedia)
@@ -262,8 +299,8 @@ jobs:
 
           if [ -z "$GCCE_EXE" ]; then
             echo "ERROR: arm-none-symbianelf-gcc.exe tidak ditemukan di drive_c Wine maupun folder work."
-            echo "Daftar folder & file di work/extracted (kedalaman 3):"
-            find "$PWD/work/extracted" -maxdepth 3
+            echo "Daftar folder utama di drive_c:"
+            find "$WINEPREFIX/drive_c" -maxdepth 3
             exit 1
           fi
 
