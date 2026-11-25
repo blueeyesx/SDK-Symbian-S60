@@ -15,6 +15,10 @@ on:
         description: 'URL Installer GCCE / CSL Arm Toolchain (opsional jika sudah ada di dalam SDK)'
         required: false
         default: ''
+      release_tag:
+        description: 'Tag GitHub Release (kosongkan untuk auto-increment / sdk1)'
+        required: false
+        default: ''
   push:
     branches:
       - main
@@ -33,11 +37,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Install Wine, Xvfb, xdotool, 7-Zip, dan Unshield
+      - name: Install Wine, Xvfb, Openbox, xdotool, 7-Zip, dan Unshield
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            wine xvfb xdotool p7zip-full unshield binutils wget curl unzip python3
+            wine xvfb openbox xdotool p7zip-full unshield binutils wget curl unzip python3
 
       - name: Siapkan Direktori Kerja & Wine Prefix
         run: |
@@ -46,7 +50,7 @@ jobs:
           export WINEPREFIX="$PWD/work/wine"
           export WINEDEBUG=-all
 
-          mkdir -p work/wine work/installers work/extracted work/out work/dist
+          mkdir -p work/wine work/installers work/extracted work/captured_exes work/out work/dist
           xvfb-run -a wineboot --init
 
           if command -v wineserver >/dev/null 2>&1; then
@@ -154,7 +158,7 @@ jobs:
             exit 1
           fi
 
-      - name: Ekstrak dan Instal SDK (EPOC32) & Perl Portable
+      - name: Ekstrak dan Instal SDK Lengkap, Perl Portable, & Tangkap GCCE Installer
         run: |
           export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
@@ -185,7 +189,7 @@ jobs:
           while IFS= read -r -d '' exe; do
             fname=$(basename "$exe")
             case "${fname,,}" in
-              unins*.exe|isuninst.exe) continue ;;
+              unins*.exe|isuninst.exe|isbew64.exe) continue ;;
             esac
             idx=$((idx + 1))
             echo "Membongkar struktur EXE ($idx): $exe"
@@ -193,17 +197,15 @@ jobs:
             7z x -y "$exe" -o"work/extracted/exe_${idx}_${fname%.*}" > /dev/null 2>&1 || true
           done < <(find work/installers work/extracted -maxdepth 3 -type f -iname "*.exe" -print0)
 
-          # 3. Bongkar arsip InstallShield CAB (data1.hdr) menggunakan unshield
+          # 3. Bongkar arsip InstallShield CAB (data1.hdr) menggunakan unshield (mode standar & -O)
           cab_idx=0
           while IFS= read -r -d '' hdr; do
             cab_idx=$((cab_idx + 1))
             echo "Mengekstrak InstallShield CAB ($cab_idx): $hdr"
             mkdir -p "work/extracted/cab_${cab_idx}"
             unshield -d "work/extracted/cab_${cab_idx}" x "$hdr" > /dev/null 2>&1 || true
+            unshield -O -d "work/extracted/cab_${cab_idx}_old" x "$hdr" > /dev/null 2>&1 || true
           done < <(find work/extracted -type f -iname "data1.hdr" -print0)
-
-          echo "=== Daftar file EXE & MSI hasil ekstraksi ==="
-          find work/extracted -type f \( -iname "*.exe" -o -iname "*.msi" \)
 
           # 4. Instal ActivePerl (.msi) via Wine silent untuk menghasilkan Perl Portable
           while IFS= read -r -d '' msi; do
@@ -212,76 +214,140 @@ jobs:
             wait_wine
           done < <(find work/installers work/extracted -type f -iname "*.msi" -print0)
 
-          # 5. Jika EPOC32 belum ada di hasil ekstraksi CAB, jalankan setup.exe SDK via auto-wizard
-          if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "epoc32" 2>/dev/null | head -n 1)" ]; then
-            SDK_SETUP=$(find work/extracted -type f -iname "setup.exe" | head -n 1)
-            if [ -n "$SDK_SETUP" ]; then
-              echo "Menjalankan InstallShield setup.exe dengan auto-wizard: $SDK_SETUP"
-              export DISPLAY=:99
-              Xvfb :99 -screen 0 1024x768x16 >/dev/null 2>&1 &
-              XVFB_PID=$!
-              sleep 2
+          # 5. Jalankan setup.exe SDK di bawah Xvfb + Openbox + xdotool dan tangkap installer GCCE dari Temp
+          SDK_SETUP=$(find work/extracted -type f -iname "setup.exe" | head -n 1)
+          if [ -n "$SDK_SETUP" ]; then
+            echo "Menjalankan InstallShield setup.exe dengan Openbox + auto-wizard: $SDK_SETUP"
+            export DISPLAY=:99
+            Xvfb :99 -screen 0 1024x768x16 >/dev/null 2>&1 &
+            XVFB_PID=$!
+            sleep 2
 
-              wine "$SDK_SETUP" >/dev/null 2>&1 &
-              WINE_PID=$!
+            openbox >/dev/null 2>&1 &
+            OB_PID=$!
+            sleep 1
 
-              for i in $(seq 1 60); do
-                if ! kill -0 "$WINE_PID" 2>/dev/null; then
-                  break
-                fi
-                xdotool key Up >/dev/null 2>&1 || true
-                sleep 0.5
-                xdotool key alt+a >/dev/null 2>&1 || true
-                sleep 0.5
-                xdotool key Return >/dev/null 2>&1 || true
-                sleep 0.5
-                xdotool key alt+n >/dev/null 2>&1 || true
-                sleep 0.5
-                xdotool key alt+y >/dev/null 2>&1 || true
+            # Background watcher: tangkap file installer .exe (> 5 MB) yang dibongkar InstallShield ke Temp sebelum dihapus
+            (
+              while kill -0 "$XVFB_PID" 2>/dev/null; do
+                find "$WINEPREFIX/drive_c/users" "$WINEPREFIX/drive_c/ProgramData" "$WINEPREFIX/drive_c/windows/temp" \
+                  -type f -iname "*.exe" -size +5M 2>/dev/null | while IFS= read -r tmp_exe; do
+                    bname=$(basename "$tmp_exe")
+                    case "${bname,,}" in
+                      setup.exe|idriver*.exe|isbew*.exe|unins*.exe|dotnet*.exe|vcredist*.exe) continue ;;
+                    esac
+                    if [ ! -f "work/captured_exes/$bname" ]; then
+                      cp -f "$tmp_exe" "work/captured_exes/$bname" 2>/dev/null || true
+                      echo "[Watcher] Berhasil menangkap installer dari Temp: $bname"
+                    fi
+                  done
                 sleep 2
               done
+            ) &
+            WATCHER_PID=$!
 
-              wait_wine
-              kill "$XVFB_PID" 2>/dev/null || true
-            fi
+            wine "$SDK_SETUP" >/dev/null 2>&1 &
+            sleep 5
+
+            # Pantau seluruh proses anak InstallShield (IDriver.exe / setup.exe / msiexec) hingga selesai (maks 10 menit)
+            for i in $(seq 1 150); do
+              if ! pgrep -f -i "setup\.exe|idriver|isbew|msiexec|csl|arm-none" >/dev/null 2>&1; then
+                echo "Seluruh proses installer InstallShield telah selesai pada iterasi ke-$i."
+                break
+              fi
+
+              for win_id in $(xdotool search --onlyvisible --name "" 2>/dev/null); do
+                xdotool windowactivate --sync "$win_id" >/dev/null 2>&1 || true
+                xdotool key --window "$win_id" Up >/dev/null 2>&1 || true
+                xdotool key --window "$win_id" alt+a >/dev/null 2>&1 || true
+                xdotool key --window "$win_id" alt+n >/dev/null 2>&1 || true
+                xdotool key --window "$win_id" alt+i >/dev/null 2>&1 || true
+                xdotool key --window "$win_id" alt+y >/dev/null 2>&1 || true
+                xdotool key --window "$win_id" Return >/dev/null 2>&1 || true
+              done
+
+              sleep 4
+            done
+
+            wait_wine
+            kill "$WATCHER_PID" "$OB_PID" "$XVFB_PID" 2>/dev/null || true
           fi
 
-      - name: Kemas EPOC32 & Perl Portable
+      - name: Kemas S60v3.1_SDK_Portable.zip Lengkap (~315 MB)
         run: |
           export WINEPREFIX="$PWD/work/wine"
+          mkdir -p work/out/SDK_Full work/dist
 
-          # Kemas EPOC32 Portable
+          # Cari direktori epoc32 terpasang untuk menentukan root folder SDK lengkap (epoc32, Examples, S60Ex, dll.)
           EPOC_DIR=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "epoc32" 2>/dev/null | head -n 1)
-          if [ -n "$EPOC_DIR" ]; then
-            echo "EPOC32 ditemukan di: $EPOC_DIR"
-            mkdir -p work/out/EPOC32
-            cp -rf "$EPOC_DIR"/. work/out/EPOC32/
-            (cd work/out/EPOC32 && 7z a -tzip -mx=5 "../../dist/EPOC32_Portable.zip" ./* > /dev/null)
-            ls -lh work/dist/EPOC32_Portable.zip
-          else
-            echo "PERINGATAN: Folder EPOC32 tidak ditemukan."
+
+          if [ -z "$EPOC_DIR" ]; then
+            echo "ERROR: Folder epoc32 tidak ditemukan!"
+            find "$WINEPREFIX/drive_c" -maxdepth 4 -not -path "*/windows*"
+            exit 1
           fi
 
-          # Kemas Perl 5.6.1 Portable
+          SDK_ROOT=$(dirname "$EPOC_DIR")
+          echo "Root SDK lengkap ditemukan di: $SDK_ROOT"
+          ls -la "$SDK_ROOT"
+
+          # Salin seluruh isi root SDK lengkap (epoc32, Examples, S60Ex, S60Doc, dll.)
+          cp -rf "$SDK_ROOT"/. work/out/SDK_Full/
+
+          # Pastikan folder penting S60Ex / Examples ikut tersalin jika berada di cab/folder terpisah
+          for extra_dir in "S60Ex" "Examples" "S60Doc" "S60Tools"; do
+            if [ ! -d "work/out/SDK_Full/$extra_dir" ]; then
+              FOUND_EXTRA=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "$extra_dir" 2>/dev/null | head -n 1)
+              if [ -n "$FOUND_EXTRA" ]; then
+                echo "Menambahkan folder pelengkap SDK: $FOUND_EXTRA"
+                cp -rf "$FOUND_EXTRA" "work/out/SDK_Full/"
+              fi
+            fi
+          done
+
+          # Sertakan devices.xml jika ditemukan di Common Files\Symbian
+          DEVICES_XML=$(find "$WINEPREFIX/drive_c" -type f -iname "devices.xml" 2>/dev/null | head -n 1)
+          if [ -n "$DEVICES_XML" ]; then
+            cp -f "$DEVICES_XML" work/out/SDK_Full/devices.xml
+          fi
+
+          # Buat skrip lingkungan portable set_env.bat
+          cat > work/out/SDK_Full/set_env.bat << 'EOF'
+          @echo off
+          set EPOCROOT=\Symbian\S60v3.1\
+          set PATH=%~dp0epoc32\tools;%~dp0epoc32\gcc\bin;C:\Perl\bin;%PATH%
+          echo S60v3.1 Portable SDK Environment Ready (EPOCROOT=%EPOCROOT%)
+          EOF
+
+          echo "Membuat arsip S60v3.1_SDK_Portable.zip..."
+          (cd work/out/SDK_Full && 7z a -tzip -mx=5 "../../dist/S60v3.1_SDK_Portable.zip" ./* > /dev/null)
+          ls -lh work/dist/S60v3.1_SDK_Portable.zip
+
+      - name: Kemas Perl_Portable.zip (~8.16 MB)
+        run: |
+          export WINEPREFIX="$PWD/work/wine"
+          mkdir -p work/out/Perl work/dist
+
           PERL_EXE=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "perl.exe" 2>/dev/null | head -n 1)
-          if [ -n "$PERL_EXE" ]; then
-            PERL_ROOT=$(dirname "$(dirname "$PERL_EXE")")
-            echo "Perl ditemukan di: $PERL_ROOT"
-            mkdir -p work/out/Perl
-            cp -rf "$PERL_ROOT"/. work/out/Perl/
-            (cd work/out/Perl && 7z a -tzip -mx=5 "../../dist/Perl_5.6.1_Portable.zip" ./* > /dev/null)
-            ls -lh work/dist/Perl_5.6.1_Portable.zip
-          else
-            echo "PERINGATAN: Perl tidak ditemukan."
+          if [ -z "$PERL_EXE" ]; then
+            echo "ERROR: Perl 5.6.1 tidak ditemukan!"
+            exit 1
           fi
 
-      - name: Kemas File Mentah Installer GCCE (EXE -> ZIP)
+          PERL_ROOT=$(dirname "$(dirname "$PERL_EXE")")
+          echo "Perl ditemukan di: $PERL_ROOT"
+          cp -rf "$PERL_ROOT"/. work/out/Perl/
+
+          (cd work/out/Perl && 7z a -tzip -mx=5 "../../dist/Perl_Portable.zip" ./* > /dev/null)
+          ls -lh work/dist/Perl_Portable.zip
+
+      - name: Kemas File Mentah Installer GCCE (GCCE_Installer.zip)
         id: pack_gcce
         run: |
+          export WINEPREFIX="$PWD/work/wine"
           mkdir -p work/out/GCCE_Installer work/dist
 
-          # Cari file mentah installer GCCE (.exe) di work/extracted maupun work/installers
-          GCCE_RAW_EXE=$(find work/extracted work/installers -type f \( \
+          GCCE_RAW_EXE=$(find work/captured_exes work/extracted work/installers "$WINEPREFIX/drive_c" -type f -size +5M \( \
             -iname "*csl*.exe" -o \
             -iname "*gcce*.exe" -o \
             -iname "*symbianelf*.exe" -o \
@@ -291,26 +357,29 @@ jobs:
             -iname "*2007q*.exe" \
           \) 2>/dev/null | head -n 1)
 
-          # Fallback: jika nama file berbeda, ambil .exe terbesar non-setup di work/extracted
           if [ -z "$GCCE_RAW_EXE" ]; then
-            GCCE_RAW_EXE=$(find work/extracted -type f -iname "*.exe" \
+            GCCE_RAW_EXE=$(find work/captured_exes work/extracted "$WINEPREFIX/drive_c" -type f -iname "*.exe" -size +5M \
               ! -iname "setup.exe" \
+              ! -iname "idriver*.exe" \
+              ! -iname "isbew*.exe" \
               ! -iname "unins*.exe" \
               ! -iname "isuninst.exe" \
               ! -iname "*perl*.exe" \
               ! -iname "dotnet*.exe" \
               ! -iname "vcredist*.exe" \
+              ! -iname "epoc.exe" \
               -printf "%s %p\n" 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-)
           fi
 
           if [ -z "$GCCE_RAW_EXE" ] || [ ! -f "$GCCE_RAW_EXE" ]; then
-            echo "ERROR: File mentah installer GCCE (.exe) tidak ditemukan."
-            find work/extracted work/installers -type f -iname "*.exe"
+            echo "ERROR: File mentah installer GCCE (> 5 MB) tidak ditemukan."
+            find work -type f -size +1M -exec ls -lh {} +
             exit 1
           fi
 
           RAW_NAME=$(basename "$GCCE_RAW_EXE")
-          echo "File mentah installer GCCE ditemukan: $GCCE_RAW_EXE ($RAW_NAME)"
+          RAW_SIZE=$(du -h "$GCCE_RAW_EXE" | cut -f1)
+          echo "File mentah installer GCCE ditemukan: $GCCE_RAW_EXE ($RAW_NAME, $RAW_SIZE)"
 
           cp -f "$GCCE_RAW_EXE" "work/out/GCCE_Installer/$RAW_NAME"
 
@@ -318,17 +387,52 @@ jobs:
           GCCE / CSL Arm Toolchain Raw Installer
           =======================================
           Installer File : $RAW_NAME
+          Ukuran File    : $RAW_SIZE
+          Versi GCCE     : GCC 3.4.3 (CodeSourcery ARM 2005-q1c / arm-none-symbianelf)
           Catatan        : Jalankan installer ini secara manual di Windows atau Winlator
-                           untuk memasang toolchain GCCE (arm-none-symbianelf-gcc).
+                           untuk memasang toolchain GCCE.
           EOF
 
-          ZIP_NAME="GCCE_Installer.zip"
-          (cd work/out/GCCE_Installer && 7z a -tzip -mx=5 "../../dist/$ZIP_NAME" ./* > /dev/null)
+          (cd work/out/GCCE_Installer && 7z a -tzip -mx=5 "../../dist/GCCE_Installer.zip" ./* > /dev/null)
 
           echo "raw_exe=$RAW_NAME" >> "$GITHUB_OUTPUT"
           echo "GCCE_RAW_EXE=$RAW_NAME" >> "$GITHUB_ENV"
 
+      - name: Validasi Kelengkapan Ketiga Paket Sebelum Release
+        run: |
+          echo "=== Verifikasi Kelengkapan File di work/dist ==="
           ls -lh work/dist/
+
+          for req_file in "S60v3.1_SDK_Portable.zip" "Perl_Portable.zip" "GCCE_Installer.zip"; do
+            if [ ! -f "work/dist/$req_file" ]; then
+              echo "ERROR FATAL: Paket wajib '$req_file' tidak ditemukan! Release dibatalkan."
+              exit 1
+            fi
+          done
+
+          SDK_BYTES=$(stat -c%s "work/dist/S60v3.1_SDK_Portable.zip")
+          PERL_BYTES=$(stat -c%s "work/dist/Perl_Portable.zip")
+          GCCE_BYTES=$(stat -c%s "work/dist/GCCE_Installer.zip")
+
+          # Pastikan S60v3.1_SDK_Portable.zip minimal 150 MB (target ~315 MB lengkap)
+          if [ "$SDK_BYTES" -lt 157286400 ]; then
+            echo "ERROR FATAL: Ukuran S60v3.1_SDK_Portable.zip terlalu kecil ($SDK_BYTES bytes). Isi SDK belum lengkap!"
+            exit 1
+          fi
+
+          # Pastikan Perl_Portable.zip minimal 5 MB (target ~8.16 MB)
+          if [ "$PERL_BYTES" -lt 5242880 ]; then
+            echo "ERROR FATAL: Ukuran Perl_Portable.zip terlalu kecil ($PERL_BYTES bytes)."
+            exit 1
+          fi
+
+          # Pastikan GCCE_Installer.zip minimal 5 MB (installer mentah asli, bukan stub 54 KB)
+          if [ "$GCCE_BYTES" -lt 5242880 ]; then
+            echo "ERROR FATAL: Ukuran GCCE_Installer.zip terlalu kecil ($GCCE_BYTES bytes)."
+            exit 1
+          fi
+
+          echo "VALIDASI SUKSES: Ketiga paket lengkap (SDK ~315MB, Perl ~8.16MB, GCCE Installer >5MB)."
 
       - name: Upload Artifacts (Cadangan di Workflow Run)
         uses: actions/upload-artifact@v4
@@ -340,27 +444,25 @@ jobs:
       - name: Publish ke GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUSTOM_TAG: ${{ inputs.release_tag }}
         run: |
-          TAG_NAME="portable-sdk-r${{ github.run_number }}"
-          TITLE="Symbian S60 Portable SDK & GCCE Installer (Build #${{ github.run_number }})"
+          TAG_NAME="${CUSTOM_TAG:-portable-sdk-r${{ github.run_number }}}"
+          TITLE="Symbian S60v3.1 Portable SDK, Perl & GCCE Installer (Build #${{ github.run_number }})"
 
           NOTES_FILE="work/release_notes.md"
           {
-            echo "Paket hasil ekstraksi otomatis dari Symbian S60 SDK:"
+            echo "Hasil ekstraksi otomatis menjadi 3 paket lengkap:"
             echo ""
-            for f in work/dist/*.zip; do
-              [ -f "$f" ] || continue
-              fname=$(basename "$f")
-              fsize=$(du -h "$f" | cut -f1)
-              echo "- **\`$fname\`** ($fsize)"
-            done
-            echo ""
-            echo "### Keterangan Isi Paket"
-            echo "- \`EPOC32_Portable.zip\`: Folder \`epoc32\` SDK siap pakai (portable)."
-            echo "- \`Perl_5.6.1_Portable.zip\`: ActivePerl 5.6.1 siap pakai (portable)."
-            echo "- \`GCCE_Installer.zip\`: Berisi file mentah installer GCCE (\`${{ env.GCCE_RAW_EXE }}\`) untuk diinstal langsung di Windows / Winlator."
+            echo "- **\`S60v3.1_SDK_Portable.zip\`** (Isi SDK lengkap: \`epoc32\`, \`Examples\`, \`S60Ex\`, \`devices.xml\`, dan \`set_env.bat\`)"
+            echo "- **\`Perl_Portable.zip\`** (ActivePerl 5.6.1.635 portable)"
+            echo "- **\`GCCE_Installer.zip\`** (File mentah installer GCCE \`${{ env.GCCE_RAW_EXE }}\` untuk diinstal langsung di Windows / Winlator)"
           } > "$NOTES_FILE"
 
-          gh release create "$TAG_NAME" work/dist/*.zip \
-            --title "$TITLE" \
-            --notes-file "$NOTES_FILE"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" work/dist/*.zip --clobber
+            gh release edit "$TAG_NAME" --title "$TITLE" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG_NAME" work/dist/*.zip \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE"
+          fi
