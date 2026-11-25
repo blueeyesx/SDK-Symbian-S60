@@ -32,20 +32,12 @@ jobs:
           gh release download sdk1 --dir work/src_rel --clobber
           ls -lh work/src_rel/
 
-          SDK_ZIP=$(find work/src_rel -maxdepth 1 -type f \( -iname "*sdk*portable*.zip" -o -iname "*s60*portable*.zip" \) | head -n 1)
-          PERL_ZIP=$(find work/src_rel -maxdepth 1 -type f -iname "*perl*portable*.zip" | head -n 1)
-          GCCE_ZIP=$(find work/src_rel -maxdepth 1 -type f \( -iname "*gcce*installer*.zip" -o -iname "*gcce*.zip" \) | head -n 1)
-
-          echo "Terdeteksi -> SDK: ${SDK_ZIP:-NONE} | PERL: ${PERL_ZIP:-NONE} | GCCE: ${GCCE_ZIP:-NONE}"
-
-          if [ -z "$SDK_ZIP" ] || [ -z "$PERL_ZIP" ] || [ -z "$GCCE_ZIP" ]; then
-            echo "ERROR: Salah satu aset wajib tidak ditemukan di release sdk1."
-            exit 1
-          fi
-
-          cp -f "$SDK_ZIP" work/src_rel/S60v3.1_SDK_Portable.zip
-          cp -f "$PERL_ZIP" work/src_rel/Perl_Portable.zip
-          cp -f "$GCCE_ZIP" work/src_rel/GCCE_Installer.zip
+          for req in S60v3.1_SDK_Portable.zip Perl_Portable.zip GCCE_Installer.zip; do
+            if [ ! -f "work/src_rel/$req" ]; then
+              echo "ERROR: File wajib work/src_rel/$req tidak ditemukan di release sdk1."
+              exit 1
+            fi
+          done
 
       - name: Siapkan SDK Portable & Perl Portable
         run: |
