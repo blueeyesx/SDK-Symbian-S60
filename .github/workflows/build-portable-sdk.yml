@@ -1,0 +1,160 @@
+name: Build Portable Symbian S60v3.1 SDK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pack-portable-sdk:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download s60v3.1_SDK.zip dari MediaFire
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Force -Path "C:\work\raw", "C:\work\unpacked", "C:\work\out\SDK", "C:\work\out\GCCE", "C:\work\out\Perl", "C:\work\dist" | Out-Null
+
+          $mfUrl = "https://www.mediafire.com/file/9uc7fjb2ynmxlud/s60v3.1_SDK.zip/file"
+          Write-Host "Mengambil direct link MediaFire..."
+          $page = Invoke-WebRequest -Uri $mfUrl -UseBasicParsing -UserAgent "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+          $match = [regex]::Match($page.Content, 'https://download[0-9]+\.mediafire\.com/[^"''\s]+')
+
+          if (-not $match.Success) {
+            throw "Gagal mengambil direct download URL dari MediaFire."
+          }
+
+          $directUrl = $match.Value
+          Write-Host "Mengunduh dari: $directUrl"
+          curl.exe -L --retry 3 -o "C:\work\raw\s60v3.1_SDK.zip" "$directUrl"
+
+          $sizeMB = [math]::Round((Get-Item "C:\work\raw\s60v3.1_SDK.zip").Length / 1MB, 2)
+          Write-Host "Ukuran file terunduh: $sizeMB MB"
+          if ($sizeMB -lt 5) {
+            throw "Ukuran file terlalu kecil, kemungkinan gagal melewati halaman MediaFire."
+          }
+
+      - name: Ekstrak dan Pisahkan SDK, GCCE, dan Perl
+        shell: pwsh
+        run: |
+          Write-Host "Mengekstrak s60v3.1_SDK.zip..."
+          7z x "C:\work\raw\s60v3.1_SDK.zip" -o"C:\work\unpacked" -y | Out-Null
+
+          Write-Host "=== Daftar isi s60v3.1_SDK.zip ==="
+          Get-ChildItem -Path "C:\work\unpacked" -Recurse -Depth 2 | Select-Object FullName
+
+          # 1. Ekstrak semua file .msi (biasanya ActivePerl) secara portable via administrative install
+          $msiFiles = Get-ChildItem -Path "C:\work\unpacked" -Recurse -Filter "*.msi"
+          foreach ($msi in $msiFiles) {
+            Write-Host "Mengekstrak MSI: $($msi.Name)"
+            $target = if ($msi.Name -match "perl") { "C:\work\out\Perl" } else { "C:\work\unpacked\msi_$($msi.BaseName)" }
+            Start-Process msiexec.exe -ArgumentList "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$target`"" -Wait
+          }
+
+          # 2. Ekstrak semua arsip/installer .exe, .zip, .7z di dalamnya
+          $archives = Get-ChildItem -Path "C:\work\unpacked" -Recurse -Include "*.exe","*.zip","*.7z"
+          foreach ($arc in $archives) {
+            $safeName = $arc.BaseName -replace '[^a-zA-Z0-9_-]', '_'
+            $extractDir = "C:\work\unpacked\ext_$safeName"
+            Write-Host "Mencoba ekstrak: $($arc.Name)"
+            7z x "$($arc.FullName)" -o"$extractDir" -y 2>$null | Out-Null
+
+            # Fallback silent install jika Perl berupa .exe
+            if ($arc.Name -match "perl" -and -not (Get-ChildItem "C:\work\out\Perl" -Recurse -Filter "perl.exe" -ErrorAction SilentlyContinue)) {
+              Start-Process -FilePath $arc.FullName -ArgumentList "/S /v`"/qn TARGETDIR=C:\work\out\Perl`"" -Wait -ErrorAction SilentlyContinue
+            }
+          }
+
+          # 3. Kumpulkan Perl -> C:\work\out\Perl
+          $perlExe = Get-ChildItem -Path "C:\work" -Recurse -Filter "perl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($perlExe -and ($perlExe.FullName -notlike "C:\work\out\Perl\*")) {
+            $perlRoot = Split-Path (Split-Path $perlExe.FullName -Parent) -Parent
+            Write-Host "Menyalin Perl dari: $perlRoot"
+            Copy-Item -Path "$perlRoot\*" -Destination "C:\work\out\Perl" -Recurse -Force
+          }
+
+          # 4. Kumpulkan GCCE -> C:\work\out\GCCE
+          $gcceExe = Get-ChildItem -Path "C:\work" -Recurse -Filter "arm-none-symbianelf-gcc.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($gcceExe) {
+            $gcceRoot = Split-Path (Split-Path $gcceExe.FullName -Parent) -Parent
+            Write-Host "Menyalin GCCE dari: $gcceRoot"
+            Copy-Item -Path "$gcceRoot\*" -Destination "C:\work\out\GCCE" -Recurse -Force
+          }
+
+          # 5. Kumpulkan Symbian SDK (folder epoc32) -> C:\work\out\SDK
+          $epocDir = Get-ChildItem -Path "C:\work" -Recurse -Directory -Filter "epoc32" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $epocDir) {
+            Write-Host "Folder epoc32 belum terlihat, mencoba silent install untuk installer SDK..."
+            $sdkExe = Get-ChildItem -Path "C:\work\unpacked" -Recurse -Filter "*.exe" | Where-Object { $_.Name -match "S60|SDK|setup" } | Select-Object -First 1
+            if ($sdkExe) {
+              Start-Process -FilePath $sdkExe.FullName -ArgumentList "/S /D=C:\work\out\SDK" -Wait -ErrorAction SilentlyContinue
+            }
+            $epocDir = Get-ChildItem -Path "C:\work" -Recurse -Directory -Filter "epoc32" -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+
+          if ($epocDir -and ($epocDir.FullName -notlike "C:\work\out\SDK\*")) {
+            $sdkRoot = Split-Path $epocDir.FullName -Parent
+            Write-Host "Menyalin SDK dari: $sdkRoot"
+            Copy-Item -Path "$sdkRoot\*" -Destination "C:\work\out\SDK" -Recurse -Force
+          }
+
+      - name: Buat Script Portable Environment (set_env.bat & devices.xml)
+        shell: pwsh
+        run: |
+          @"
+          @echo off
+          if not exist "%COMMONPROGRAMFILES%\Symbian" mkdir "%COMMONPROGRAMFILES%\Symbian"
+          copy /Y "%~dp0devices.xml" "%COMMONPROGRAMFILES%\Symbian\devices.xml" >nul
+          set EPOCROOT=\Symbian\S60v3.1\
+          set PATH=C:\Perl\bin;C:\GCCE\bin;C:\Symbian\S60v3.1\epoc32\tools;C:\Symbian\S60v3.1\epoc32\gcc\bin;%PATH%
+          echo [OK] Environment Symbian S60v3.1 Portable siap digunakan!
+          "@ | Set-Content -Path "C:\work\out\SDK\set_env.bat" -Encoding ASCII
+
+          @"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <devices version="1.0">
+            <device id="S60_3rd_FP1" name="com.nokia.s60" default="yes" userdeletable="yes">
+              <epocroot>C:\Symbian\S60v3.1</epocroot>
+              <toolsroot>C:\Symbian\S60v3.1</toolsroot>
+            </device>
+          </devices>
+          "@ | Set-Content -Path "C:\work\out\SDK\devices.xml" -Encoding UTF8
+
+          # Pastikan setiap folder memiliki minimal 1 file info agar kompresi ZIP tidak gagal
+          foreach ($dir in @("SDK", "GCCE", "Perl")) {
+            $p = "C:\work\out\$dir"
+            $files = Get-ChildItem -Path $p -Recurse -File -ErrorAction SilentlyContinue
+            if ($files.Count -eq 0) {
+              "Komponen $dir tidak ditemukan secara otomatis di dalam s60v3.1_SDK.zip. Cek log GitHub Actions untuk struktur isi arsip." | Set-Content "$p\README_STATUS.txt"
+            }
+            Write-Host "$dir -> Total file: $($files.Count)"
+          }
+
+      - name: Kemas Menjadi 3 File ZIP Terpisah
+        shell: pwsh
+        run: |
+          7z a -tzip -mx=5 "C:\work\dist\S60v3.1_SDK_Portable.zip" "C:\work\out\SDK\*"
+          7z a -tzip -mx=5 "C:\work\dist\GCCE_Portable.zip" "C:\work\out\GCCE\*"
+          7z a -tzip -mx=5 "C:\work\dist\Perl_Portable.zip" "C:\work\out\Perl\*"
+
+          Get-ChildItem -Path "C:\work\dist" | Select-Object Name, @{Name="SizeMB";Expression={[math]::Round($_.Length / 1MB, 2)}}
+
+      - name: Upload 3 File ZIP ke GitHub Release (tag sdk1)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sdk1
+          name: "Symbian S60v3.1 Portable (SDK, GCCE, Perl)"
+          body: |
+            Hasil ekstraksi dan pengemasan otomatis menjadi 3 paket portable:
+            - `S60v3.1_SDK_Portable.zip` (Isi SDK `epoc32`, `devices.xml`, dan `set_env.bat`)
+            - `GCCE_Portable.zip` (Compiler `arm-none-symbianelf-gcc`)
+            - `Perl_Portable.zip` (ActivePerl portable)
+          files: |
+            C:\work\dist\S60v3.1_SDK_Portable.zip
+            C:\work\dist\GCCE_Portable.zip
+            C:\work\dist\Perl_Portable.zip
