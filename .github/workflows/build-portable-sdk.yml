@@ -22,6 +22,9 @@ on:
       - '.github/workflows/build-portable-sdk.yml'
       - 'installers/**'
 
+permissions:
+  contents: write
+
 jobs:
   build-portable:
     runs-on: ubuntu-latest
@@ -151,7 +154,7 @@ jobs:
             exit 1
           fi
 
-      - name: Ekstrak Mendalam & Instal Komponen SDK, Perl, dan GCCE
+      - name: Ekstrak dan Instal SDK (EPOC32) & Perl Portable
         run: |
           export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
@@ -168,120 +171,49 @@ jobs:
             fi
           }
 
-          # Tahap 1: Ekstraksi rekursif arsip (ZIP/7Z/EXE/InstallShield CAB + ZIP Carving untuk InstallAnywhere GCCE)
-          python3 - << 'PYEOF'
-          import os, subprocess, zipfile, io
+          # 1. Ekstrak arsip zip/7z di work/installers
+          for archive in work/installers/*.zip work/installers/*.7z; do
+            [ -f "$archive" ] || continue
+            base=$(basename "$archive" | sed 's/\.[^.]*$//')
+            echo "Mengekstrak arsip: $archive"
+            mkdir -p "work/extracted/$base"
+            7z x -y "$archive" -o"work/extracted/$base" > /dev/null || true
+          done
 
-          processed = set()
-          counter = 0
+          # 2. Bongkar self-extracting EXE menggunakan 7z
+          idx=0
+          while IFS= read -r -d '' exe; do
+            fname=$(basename "$exe")
+            case "${fname,,}" in
+              unins*.exe|isuninst.exe) continue ;;
+            esac
+            idx=$((idx + 1))
+            echo "Membongkar struktur EXE ($idx): $exe"
+            mkdir -p "work/extracted/exe_${idx}_${fname%.*}"
+            7z x -y "$exe" -o"work/extracted/exe_${idx}_${fname%.*}" > /dev/null 2>&1 || true
+          done < <(find work/installers work/extracted -maxdepth 3 -type f -iname "*.exe" -print0)
 
-          def run_cmd(cmd):
-              subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+          # 3. Bongkar arsip InstallShield CAB (data1.hdr) menggunakan unshield
+          cab_idx=0
+          while IFS= read -r -d '' hdr; do
+            cab_idx=$((cab_idx + 1))
+            echo "Mengekstrak InstallShield CAB ($cab_idx): $hdr"
+            mkdir -p "work/extracted/cab_${cab_idx}"
+            unshield -d "work/extracted/cab_${cab_idx}" x "$hdr" > /dev/null 2>&1 || true
+          done < <(find work/extracted -type f -iname "data1.hdr" -print0)
 
-          def carve_embedded_zips(filepath, out_base):
-              try:
-                  size = os.path.getsize(filepath)
-                  if size < 500_000 or size > 400_000_000:
-                      return
-                  with open(filepath, "rb") as f:
-                      data = f.read()
-                  # Cari semua offset header lokal ZIP (PK) setelah stub PE
-                  pos = 512
-                  idx = 0
-                  while True:
-                      pos = data.find(b"PK", pos)
-                      if pos == -1:
-                          break
-                      try:
-                          zf = zipfile.ZipFile(io.BytesIO(data[pos:]))
-                          names = zf.namelist()
-                          if len(names) >= 3:
-                              idx += 1
-                              dest = f"{out_base}_carved_{idx}"
-                              os.makedirs(dest, exist_ok=True)
-                              zf.extractall(dest)
-                              print(f"Berhasil carve ZIP tertanam ({len(names)} item) dari {os.path.basename(filepath)} -> {dest}")
-                      except Exception:
-                          pass
-                      pos += 4
-              except Exception as e:
-                  print(f"Carve skip {filepath}: {e}")
+          echo "=== Daftar file EXE & MSI hasil ekstraksi ==="
+          find work/extracted -type f \( -iname "*.exe" -o -iname "*.msi" \)
 
-          for depth in range(1, 5):
-              new_work = False
-              for base_dir in ["work/installers", "work/extracted"]:
-                  for root, _, files in os.walk(base_dir):
-                      for fn in files:
-                          full = os.path.abspath(os.path.join(root, fn))
-                          if full in processed:
-                              continue
-                          low = fn.lower()
-                          if low.startswith(("unins", "isuninst")):
-                              processed.add(full)
-                              continue
-
-                          if low.endswith((".zip", ".7z", ".jar")):
-                              processed.add(full)
-                              counter += 1
-                              out_dir = f"work/extracted/arc_{depth}_{counter}"
-                              os.makedirs(out_dir, exist_ok=True)
-                              print(f"[Pass {depth}] Ekstrak arsip: {fn}")
-                              run_cmd(["7z", "x", "-y", full, f"-o{out_dir}"])
-                              new_work = True
-
-                          elif low == "data1.hdr":
-                              processed.add(full)
-                              counter += 1
-                              out_dir = f"work/extracted/cab_{depth}_{counter}"
-                              os.makedirs(out_dir, exist_ok=True)
-                              print(f"[Pass {depth}] Ekstrak InstallShield CAB: {full}")
-                              run_cmd(["unshield", "-d", out_dir, "x", full])
-                              new_work = True
-
-                          elif low.endswith(".exe"):
-                              processed.add(full)
-                              counter += 1
-                              out_dir = f"work/extracted/exe_{depth}_{counter}"
-                              os.makedirs(out_dir, exist_ok=True)
-                              print(f"[Pass {depth}] Bongkar EXE & carve payload: {fn}")
-                              run_cmd(["7z", "x", "-y", full, f"-o{out_dir}"])
-                              carve_embedded_zips(full, out_dir)
-                              new_work = True
-              if not new_work:
-                  break
-          PYEOF
-
-          echo "=== Cek hasil ekstraksi awal ==="
-          find work/extracted -type f \( -iname "arm-none-symbianelf-gcc.exe" -o -iname "perl.exe" -o -iname "*.msi" -o -iname "*.exe" \) | head -n 60
-
-          # Tahap 2: Jalankan installer .msi (ActivePerl 5.6.1) via Wine silent
+          # 4. Instal ActivePerl (.msi) via Wine silent untuk menghasilkan Perl Portable
           while IFS= read -r -d '' msi; do
             echo "Menginstal MSI via Wine: $msi"
             timeout 180s xvfb-run -a wine msiexec /i "$msi" /qn || true
             wait_wine
           done < <(find work/installers work/extracted -type f -iname "*.msi" -print0)
 
-          # Tahap 3: Jika arm-none-symbianelf-gcc.exe belum ditemukan dari ekstraksi/carving, jalankan sub-installer via Wine
-          if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
-            while IFS= read -r -d '' sub_exe; do
-              fname=$(basename "$sub_exe")
-              case "${fname,,}" in
-                unins*.exe|isuninst.exe|setup.exe|dotnet*.exe|vcredist*.exe) continue ;;
-              esac
-              echo "Menjalankan sub-installer via Wine (-i silent & /S): $sub_exe"
-              timeout 180s xvfb-run -a wine "$sub_exe" -i silent > /dev/null 2>&1 || true
-              wait_wine
-              if [ -n "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
-                break
-              fi
-              timeout 180s xvfb-run -a wine "$sub_exe" /S > /dev/null 2>&1 || true
-              wait_wine
-            done < <(find work/extracted -type f -iname "*.exe" -print0)
-          fi
-
-          # Tahap 4: Jika EPOC32 atau GCCE masih belum ada, jalankan InstallShield setup.exe dengan auto-accept EULA (Up + Alt+A + Return)
-          if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ] || \
-             [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "epoc32" 2>/dev/null | head -n 1)" ]; then
+          # 5. Jika EPOC32 belum ada di hasil ekstraksi CAB, jalankan setup.exe SDK via auto-wizard
+          if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "epoc32" 2>/dev/null | head -n 1)" ]; then
             SDK_SETUP=$(find work/extracted -type f -iname "setup.exe" | head -n 1)
             if [ -n "$SDK_SETUP" ]; then
               echo "Menjalankan InstallShield setup.exe dengan auto-wizard: $SDK_SETUP"
@@ -314,20 +246,23 @@ jobs:
             fi
           fi
 
-      - name: Kumpulkan dan Kemas EPOC32 & Perl Portable (Jika Tersedia)
+      - name: Kemas EPOC32 & Perl Portable
         run: |
           export WINEPREFIX="$PWD/work/wine"
 
-          # Kemas EPOC32 jika ditemukan
+          # Kemas EPOC32 Portable
           EPOC_DIR=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "epoc32" 2>/dev/null | head -n 1)
           if [ -n "$EPOC_DIR" ]; then
             echo "EPOC32 ditemukan di: $EPOC_DIR"
             mkdir -p work/out/EPOC32
             cp -rf "$EPOC_DIR"/. work/out/EPOC32/
             (cd work/out/EPOC32 && 7z a -tzip -mx=5 "../../dist/EPOC32_Portable.zip" ./* > /dev/null)
+            ls -lh work/dist/EPOC32_Portable.zip
+          else
+            echo "PERINGATAN: Folder EPOC32 tidak ditemukan."
           fi
 
-          # Kemas Perl 5.6.1 jika ditemukan
+          # Kemas Perl 5.6.1 Portable
           PERL_EXE=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "perl.exe" 2>/dev/null | head -n 1)
           if [ -n "$PERL_EXE" ]; then
             PERL_ROOT=$(dirname "$(dirname "$PERL_EXE")")
@@ -335,68 +270,97 @@ jobs:
             mkdir -p work/out/Perl
             cp -rf "$PERL_ROOT"/. work/out/Perl/
             (cd work/out/Perl && 7z a -tzip -mx=5 "../../dist/Perl_5.6.1_Portable.zip" ./* > /dev/null)
+            ls -lh work/dist/Perl_5.6.1_Portable.zip
+          else
+            echo "PERINGATAN: Perl tidak ditemukan."
           fi
 
-      - name: Kumpulkan dan Kemas GCCE Portable
+      - name: Kemas File Mentah Installer GCCE (EXE -> ZIP)
         id: pack_gcce
         run: |
-          export WINEPREFIX="$PWD/work/wine"
+          mkdir -p work/out/GCCE_Installer work/dist
 
-          # Cari binary utama di drive_c maupun folder work
-          GCCE_EXE=$(find "$WINEPREFIX/drive_c" "$PWD/work" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)
+          # Cari file mentah installer GCCE (.exe) di work/extracted maupun work/installers
+          GCCE_RAW_EXE=$(find work/extracted work/installers -type f \( \
+            -iname "*csl*.exe" -o \
+            -iname "*gcce*.exe" -o \
+            -iname "*symbianelf*.exe" -o \
+            -iname "*arm-none*.exe" -o \
+            -iname "*2005q1c*.exe" -o \
+            -iname "*2006q*.exe" -o \
+            -iname "*2007q*.exe" \
+          \) 2>/dev/null | head -n 1)
 
-          if [ -z "$GCCE_EXE" ]; then
-            echo "ERROR: arm-none-symbianelf-gcc.exe tidak ditemukan di drive_c Wine maupun folder work."
-            echo "=== Daftar direktori & file utama di work/extracted ==="
-            find "$PWD/work/extracted" -maxdepth 3
-            echo "=== Daftar direktori non-Windows di drive_c ==="
-            find "$WINEPREFIX/drive_c" -maxdepth 3 -not -path "*/windows*"
+          # Fallback: jika nama file berbeda, ambil .exe terbesar non-setup di work/extracted
+          if [ -z "$GCCE_RAW_EXE" ]; then
+            GCCE_RAW_EXE=$(find work/extracted -type f -iname "*.exe" \
+              ! -iname "setup.exe" \
+              ! -iname "unins*.exe" \
+              ! -iname "isuninst.exe" \
+              ! -iname "*perl*.exe" \
+              ! -iname "dotnet*.exe" \
+              ! -iname "vcredist*.exe" \
+              -printf "%s %p\n" 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-)
+          fi
+
+          if [ -z "$GCCE_RAW_EXE" ] || [ ! -f "$GCCE_RAW_EXE" ]; then
+            echo "ERROR: File mentah installer GCCE (.exe) tidak ditemukan."
+            find work/extracted work/installers -type f -iname "*.exe"
             exit 1
           fi
 
-          GCCE_ROOT=$(dirname "$(dirname "$GCCE_EXE")")
-          echo "GCCE ditemukan di: $GCCE_ROOT"
+          RAW_NAME=$(basename "$GCCE_RAW_EXE")
+          echo "File mentah installer GCCE ditemukan: $GCCE_RAW_EXE ($RAW_NAME)"
 
-          # Deteksi versi GCCE dari struktur folder lib/gcc/arm-none-symbianelf/<versi>
-          GCCE_VER=$(ls -1 "$GCCE_ROOT/lib/gcc/arm-none-symbianelf/" 2>/dev/null | head -n 1)
-          if [ -z "$GCCE_VER" ]; then
-            GCCE_VER=$(strings "$GCCE_EXE" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
-          fi
-          GCCE_VER=${GCCE_VER:-unknown}
+          cp -f "$GCCE_RAW_EXE" "work/out/GCCE_Installer/$RAW_NAME"
 
-          # Deteksi tag rilis CodeSourcery jika ada (contoh: 2005-q1c)
-          CSL_TAG=$(strings "$GCCE_EXE" | grep -Eo 'CodeSourcery ARM [A-Za-z0-9 ]+' | head -n 1)
+          cat > work/out/GCCE_Installer/README.txt << EOF
+          GCCE / CSL Arm Toolchain Raw Installer
+          =======================================
+          Installer File : $RAW_NAME
+          Catatan        : Jalankan installer ini secara manual di Windows atau Winlator
+                           untuk memasang toolchain GCCE (arm-none-symbianelf-gcc).
+          EOF
 
-          echo "Versi GCCE terdeteksi: $GCCE_VER ($CSL_TAG)"
+          ZIP_NAME="GCCE_Installer.zip"
+          (cd work/out/GCCE_Installer && 7z a -tzip -mx=5 "../../dist/$ZIP_NAME" ./* > /dev/null)
 
-          mkdir -p work/out/GCCE work/dist
-          cp -rf "$GCCE_ROOT"/. work/out/GCCE/
+          echo "raw_exe=$RAW_NAME" >> "$GITHUB_OUTPUT"
+          echo "GCCE_RAW_EXE=$RAW_NAME" >> "$GITHUB_ENV"
 
-          # Simpan info versi di dalam paket portable
-          {
-            echo "GCCE Version : $GCCE_VER"
-            [ -n "$CSL_TAG" ] && echo "Toolchain    : $CSL_TAG"
-          } > work/out/GCCE/VERSION.txt
+          ls -lh work/dist/
 
-          GCCE_COUNT=$(find work/out/GCCE -type f | wc -l)
-          echo "Total file GCCE berhasil diekstrak: $GCCE_COUNT file"
-
-          if [ "$GCCE_COUNT" -lt 100 ]; then
-            echo "ERROR: Jumlah file GCCE terlalu sedikit ($GCCE_COUNT file)."
-            exit 1
-          fi
-
-          ZIP_NAME="GCCE_${GCCE_VER}_Portable.zip"
-          (cd work/out/GCCE && 7z a -tzip -mx=5 "../../dist/$ZIP_NAME" ./* > /dev/null)
-
-          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
-          echo "GCCE_ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
-
-          ls -lh "work/dist/$ZIP_NAME"
-
-      - name: Upload Portable SDK Artifacts
+      - name: Upload Artifacts (Cadangan di Workflow Run)
         uses: actions/upload-artifact@v4
         with:
           name: Symbian-S60-Portable-SDK
           path: work/dist/*.zip
           if-no-files-found: error
+
+      - name: Publish ke GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="portable-sdk-r${{ github.run_number }}"
+          TITLE="Symbian S60 Portable SDK & GCCE Installer (Build #${{ github.run_number }})"
+
+          NOTES_FILE="work/release_notes.md"
+          {
+            echo "Paket hasil ekstraksi otomatis dari Symbian S60 SDK:"
+            echo ""
+            for f in work/dist/*.zip; do
+              [ -f "$f" ] || continue
+              fname=$(basename "$f")
+              fsize=$(du -h "$f" | cut -f1)
+              echo "- **\`$fname\`** ($fsize)"
+            done
+            echo ""
+            echo "### Keterangan Isi Paket"
+            echo "- \`EPOC32_Portable.zip\`: Folder \`epoc32\` SDK siap pakai (portable)."
+            echo "- \`Perl_5.6.1_Portable.zip\`: ActivePerl 5.6.1 siap pakai (portable)."
+            echo "- \`GCCE_Installer.zip\`: Berisi file mentah installer GCCE (\`${{ env.GCCE_RAW_EXE }}\`) untuk diinstal langsung di Windows / Winlator."
+          } > "$NOTES_FILE"
+
+          gh release create "$TAG_NAME" work/dist/*.zip \
+            --title "$TITLE" \
+            --notes-file "$NOTES_FILE"
