@@ -151,7 +151,7 @@ jobs:
             exit 1
           fi
 
-      - name: Ekstrak dan Instal Komponen SDK, Perl, dan GCCE
+      - name: Ekstrak Mendalam & Instal Komponen SDK, Perl, dan GCCE
         run: |
           export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
@@ -168,102 +168,150 @@ jobs:
             fi
           }
 
-          # 1. Ekstrak semua arsip zip/7z di work/installers
-          for archive in work/installers/*.zip work/installers/*.7z; do
-            [ -f "$archive" ] || continue
-            base=$(basename "$archive" | sed 's/\.[^.]*$//')
-            echo "Mengekstrak arsip: $archive"
-            mkdir -p "work/extracted/$base"
-            7z x -y "$archive" -o"work/extracted/$base" > /dev/null || true
-          done
+          # Tahap 1: Ekstraksi rekursif arsip (ZIP/7Z/EXE/InstallShield CAB + ZIP Carving untuk InstallAnywhere GCCE)
+          python3 - << 'PYEOF'
+          import os, subprocess, zipfile, io
 
-          # 2. Ekstrak semua installer .exe awal memakai 7z (untuk membongkar self-extracting archive)
-          idx=0
-          while IFS= read -r -d '' exe; do
-            fname=$(basename "$exe")
-            case "${fname,,}" in
-              unins*.exe) continue ;;
-            esac
-            idx=$((idx + 1))
-            echo "Membongkar struktur EXE ($idx): $exe"
-            mkdir -p "work/extracted/exe_${idx}_${fname%.*}"
-            7z x -y "$exe" -o"work/extracted/exe_${idx}_${fname%.*}" > /dev/null 2>&1 || true
-          done < <(find work/installers work/extracted -maxdepth 3 -type f -iname "*.exe" -print0)
+          processed = set()
+          counter = 0
 
-          # 3. Bongkar arsip InstallShield CAB (data1.hdr) menggunakan unshield
-          cab_idx=0
-          while IFS= read -r -d '' hdr; do
-            cab_idx=$((cab_idx + 1))
-            echo "Mengekstrak InstallShield CAB ($cab_idx): $hdr"
-            mkdir -p "work/extracted/cab_${cab_idx}"
-            unshield -d "work/extracted/cab_${cab_idx}" x "$hdr" > /dev/null 2>&1 || true
-          done < <(find work/extracted -type f -iname "data1.hdr" -print0)
+          def run_cmd(cmd):
+              subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-          echo "=== Daftar semua file .exe dan .msi di dalam work/extracted ==="
-          find work/extracted -type f \( -iname "*.exe" -o -iname "*.msi" \)
+          def carve_embedded_zips(filepath, out_base):
+              try:
+                  size = os.path.getsize(filepath)
+                  if size < 500_000 or size > 400_000_000:
+                      return
+                  with open(filepath, "rb") as f:
+                      data = f.read()
+                  # Cari semua offset header lokal ZIP (PK) setelah stub PE
+                  pos = 512
+                  idx = 0
+                  while True:
+                      pos = data.find(b"PK", pos)
+                      if pos == -1:
+                          break
+                      try:
+                          zf = zipfile.ZipFile(io.BytesIO(data[pos:]))
+                          names = zf.namelist()
+                          if len(names) >= 3:
+                              idx += 1
+                              dest = f"{out_base}_carved_{idx}"
+                              os.makedirs(dest, exist_ok=True)
+                              zf.extractall(dest)
+                              print(f"Berhasil carve ZIP tertanam ({len(names)} item) dari {os.path.basename(filepath)} -> {dest}")
+                      except Exception:
+                          pass
+                      pos += 4
+              except Exception as e:
+                  print(f"Carve skip {filepath}: {e}")
 
-          # 4. Jalankan installer .msi (misalnya ActivePerl 5.6.1) via Wine silent
+          for depth in range(1, 5):
+              new_work = False
+              for base_dir in ["work/installers", "work/extracted"]:
+                  for root, _, files in os.walk(base_dir):
+                      for fn in files:
+                          full = os.path.abspath(os.path.join(root, fn))
+                          if full in processed:
+                              continue
+                          low = fn.lower()
+                          if low.startswith(("unins", "isuninst")):
+                              processed.add(full)
+                              continue
+
+                          if low.endswith((".zip", ".7z", ".jar")):
+                              processed.add(full)
+                              counter += 1
+                              out_dir = f"work/extracted/arc_{depth}_{counter}"
+                              os.makedirs(out_dir, exist_ok=True)
+                              print(f"[Pass {depth}] Ekstrak arsip: {fn}")
+                              run_cmd(["7z", "x", "-y", full, f"-o{out_dir}"])
+                              new_work = True
+
+                          elif low == "data1.hdr":
+                              processed.add(full)
+                              counter += 1
+                              out_dir = f"work/extracted/cab_{depth}_{counter}"
+                              os.makedirs(out_dir, exist_ok=True)
+                              print(f"[Pass {depth}] Ekstrak InstallShield CAB: {full}")
+                              run_cmd(["unshield", "-d", out_dir, "x", full])
+                              new_work = True
+
+                          elif low.endswith(".exe"):
+                              processed.add(full)
+                              counter += 1
+                              out_dir = f"work/extracted/exe_{depth}_{counter}"
+                              os.makedirs(out_dir, exist_ok=True)
+                              print(f"[Pass {depth}] Bongkar EXE & carve payload: {fn}")
+                              run_cmd(["7z", "x", "-y", full, f"-o{out_dir}"])
+                              carve_embedded_zips(full, out_dir)
+                              new_work = True
+              if not new_work:
+                  break
+          PYEOF
+
+          echo "=== Cek hasil ekstraksi awal ==="
+          find work/extracted -type f \( -iname "arm-none-symbianelf-gcc.exe" -o -iname "perl.exe" -o -iname "*.msi" -o -iname "*.exe" \) | head -n 60
+
+          # Tahap 2: Jalankan installer .msi (ActivePerl 5.6.1) via Wine silent
           while IFS= read -r -d '' msi; do
             echo "Menginstal MSI via Wine: $msi"
             timeout 180s xvfb-run -a wine msiexec /i "$msi" /qn || true
             wait_wine
           done < <(find work/installers work/extracted -type f -iname "*.msi" -print0)
 
-          # 5. Proses SEMUA sub-installer .exe di dalam cab_* (seperti installer GCCE/CSL Arm Toolchain)
-          sub_idx=0
-          while IFS= read -r -d '' sub_exe; do
-            fname=$(basename "$sub_exe")
-            case "${fname,,}" in
-              unins*.exe|isuninst.exe|setup.exe) continue ;;
-            esac
-            sub_idx=$((sub_idx + 1))
-            echo "Memproses sub-installer EXE ($sub_idx): $sub_exe"
-
-            # Coba bongkar dengan 7z terlebih dahulu
-            mkdir -p "work/extracted/sub_exe_${sub_idx}"
-            7z x -y "$sub_exe" -o"work/extracted/sub_exe_${sub_idx}" > /dev/null 2>&1 || true
-
-            # Jika arm-none-symbianelf-gcc.exe belum ada, jalankan installer dengan flag silent bersih (/S untuk NSIS)
-            if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
-              echo "Menjalankan sub-installer via Wine (/S): $sub_exe"
-              timeout 180s xvfb-run -a wine "$sub_exe" /S > /dev/null 2>&1 || true
+          # Tahap 3: Jika arm-none-symbianelf-gcc.exe belum ditemukan dari ekstraksi/carving, jalankan sub-installer via Wine
+          if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
+            while IFS= read -r -d '' sub_exe; do
+              fname=$(basename "$sub_exe")
+              case "${fname,,}" in
+                unins*.exe|isuninst.exe|setup.exe|dotnet*.exe|vcredist*.exe) continue ;;
+              esac
+              echo "Menjalankan sub-installer via Wine (-i silent & /S): $sub_exe"
+              timeout 180s xvfb-run -a wine "$sub_exe" -i silent > /dev/null 2>&1 || true
               wait_wine
-            fi
-
-            # Fallback flag silent InstallShield (/s) jika /S belum menghasilkan binary GCCE
-            if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
-              echo "Menjalankan sub-installer via Wine (/s): $sub_exe"
-              timeout 180s xvfb-run -a wine "$sub_exe" /s > /dev/null 2>&1 || true
-              wait_wine
-            fi
-          done < <(find work/extracted/cab_* -type f -iname "*.exe" 2>/dev/null -print0)
-
-          # 6. Jalankan setup.exe utama SDK via Xvfb + xdotool auto-wizard agar EPOC32 & komponen SDK terinstal utuh
-          SDK_SETUP=$(find work/extracted -maxdepth 3 -type f -iname "setup.exe" | head -n 1)
-          if [ -n "$SDK_SETUP" ]; then
-            echo "Menjalankan installer utama SDK dengan auto-wizard: $SDK_SETUP"
-            export DISPLAY=:99
-            Xvfb :99 -screen 0 1024x768x16 >/dev/null 2>&1 &
-            XVFB_PID=$!
-            sleep 2
-
-            wine "$SDK_SETUP" >/dev/null 2>&1 &
-            WINE_PID=$!
-
-            for i in $(seq 1 45); do
-              if ! kill -0 "$WINE_PID" 2>/dev/null; then
+              if [ -n "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ]; then
                 break
               fi
-              xdotool key Return >/dev/null 2>&1 || true
-              sleep 1
-              xdotool key alt+y >/dev/null 2>&1 || true
-              sleep 1
-              xdotool key alt+n >/dev/null 2>&1 || true
-              sleep 2
-            done
+              timeout 180s xvfb-run -a wine "$sub_exe" /S > /dev/null 2>&1 || true
+              wait_wine
+            done < <(find work/extracted -type f -iname "*.exe" -print0)
+          fi
 
-            wait_wine
-            kill "$XVFB_PID" 2>/dev/null || true
+          # Tahap 4: Jika EPOC32 atau GCCE masih belum ada, jalankan InstallShield setup.exe dengan auto-accept EULA (Up + Alt+A + Return)
+          if [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)" ] || \
+             [ -z "$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "epoc32" 2>/dev/null | head -n 1)" ]; then
+            SDK_SETUP=$(find work/extracted -type f -iname "setup.exe" | head -n 1)
+            if [ -n "$SDK_SETUP" ]; then
+              echo "Menjalankan InstallShield setup.exe dengan auto-wizard: $SDK_SETUP"
+              export DISPLAY=:99
+              Xvfb :99 -screen 0 1024x768x16 >/dev/null 2>&1 &
+              XVFB_PID=$!
+              sleep 2
+
+              wine "$SDK_SETUP" >/dev/null 2>&1 &
+              WINE_PID=$!
+
+              for i in $(seq 1 60); do
+                if ! kill -0 "$WINE_PID" 2>/dev/null; then
+                  break
+                fi
+                xdotool key Up >/dev/null 2>&1 || true
+                sleep 0.5
+                xdotool key alt+a >/dev/null 2>&1 || true
+                sleep 0.5
+                xdotool key Return >/dev/null 2>&1 || true
+                sleep 0.5
+                xdotool key alt+n >/dev/null 2>&1 || true
+                sleep 0.5
+                xdotool key alt+y >/dev/null 2>&1 || true
+                sleep 2
+              done
+
+              wait_wine
+              kill "$XVFB_PID" 2>/dev/null || true
+            fi
           fi
 
       - name: Kumpulkan dan Kemas EPOC32 & Perl Portable (Jika Tersedia)
@@ -299,8 +347,10 @@ jobs:
 
           if [ -z "$GCCE_EXE" ]; then
             echo "ERROR: arm-none-symbianelf-gcc.exe tidak ditemukan di drive_c Wine maupun folder work."
-            echo "Daftar folder utama di drive_c:"
-            find "$WINEPREFIX/drive_c" -maxdepth 3
+            echo "=== Daftar direktori & file utama di work/extracted ==="
+            find "$PWD/work/extracted" -maxdepth 3
+            echo "=== Daftar direktori non-Windows di drive_c ==="
+            find "$WINEPREFIX/drive_c" -maxdepth 3 -not -path "*/windows*"
             exit 1
           fi
 
