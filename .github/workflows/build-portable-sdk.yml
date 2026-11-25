@@ -18,104 +18,90 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            unshield p7zip-full msitools cabextract innoextract curl unzip wine xvfb openbox xdotool
+            p7zip-full msitools cabextract innoextract curl unzip wine xvfb openbox xdotool
 
-      - name: Download s60v3.1_SDK.zip dari MediaFire
+      - name: Unduh Aset dari GitHub Release (tag sdk1)
         run: |
-          mkdir -p work/raw work/l1 work/l2 work/is1 work/is2 work/exe_ext work/msi work/gcce_raw work/gcce_ext work/wine work/out/SDK work/out/GCCE work/out/Perl work/dist
-          MF_URL="https://www.mediafire.com/file/9uc7fjb2ynmxlud/s60v3.1_SDK.zip/file"
-          DIRECT_URL=$(curl -sL -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" "$MF_URL" | grep -oE 'https://download[0-9]+\.mediafire\.com/[^"<> ]+' | head -n 1)
+          mkdir -p work/src_rel/sdk work/src_rel/perl work/src_rel/gcce work/gcce_ext work/wine work/out/SDK work/out/Perl work/out/GCCE work/dist
 
-          if [ -z "$DIRECT_URL" ]; then
-            echo "Gagal mengambil direct download link dari MediaFire."
-            exit 1
+          BASE_REL_URL="https://github.com/blueeyesx/SDK-Symbian-S60/releases/download/sdk1"
+
+          echo "Mengunduh aset dari release sdk1..."
+          curl -fL --retry 3 -o work/src_rel/S60v3.1_SDK_Portable.zip "$BASE_REL_URL/S60v3.1_SDK_Portable.zip"
+          curl -fL --retry 3 -o work/src_rel/Perl_Portable.zip "$BASE_REL_URL/Perl_Portable.zip"
+          curl -fL --retry 3 -o work/src_rel/GCCE_Installer.zip "$BASE_REL_URL/GCCE_Installer.zip"
+
+          ls -lh work/src_rel/*.zip
+
+      - name: Siapkan SDK Portable & Perl Portable
+        run: |
+          unzip -q -o work/src_rel/S60v3.1_SDK_Portable.zip -d work/src_rel/sdk
+          unzip -q -o work/src_rel/Perl_Portable.zip -d work/src_rel/perl
+
+          # Jika di dalam S60v3.1_SDK_Portable.zip terdapat subfolder pembungkus tunggal, ratakan isinya
+          SDK_SUBDIRS=$(find work/src_rel/sdk -mindepth 1 -maxdepth 1 -type d)
+          SDK_FILES=$(find work/src_rel/sdk -mindepth 1 -maxdepth 1 -type f)
+          if [ -z "$SDK_FILES" ] && [ "$(echo "$SDK_SUBDIRS" | wc -l)" -eq 1 ]; then
+            cp -rf "$SDK_SUBDIRS"/. work/out/SDK/
+          else
+            cp -rf work/src_rel/sdk/. work/out/SDK/
           fi
 
-          echo "Mengunduh dari: $DIRECT_URL"
-          curl -L --retry 3 -o work/raw/s60v3.1_SDK.zip "$DIRECT_URL"
-          ls -lh work/raw/s60v3.1_SDK.zip
+          # Ratakan subfolder pembungkus tunggal pada Perl jika ada
+          PERL_SUBDIRS=$(find work/src_rel/perl -mindepth 1 -maxdepth 1 -type d)
+          PERL_FILES=$(find work/src_rel/perl -mindepth 1 -maxdepth 1 -type f)
+          if [ -z "$PERL_FILES" ] && [ "$(echo "$PERL_SUBDIRS" | wc -l)" -eq 1 ]; then
+            cp -rf "$PERL_SUBDIRS"/. work/out/Perl/
+          else
+            cp -rf work/src_rel/perl/. work/out/Perl/
+          fi
 
-      - name: Ekstrak Berlapis (Outer & Inner InstallShield, EXE, MSI, ZIP)
-        run: |
-          # Tahap 1: Ekstrak ZIP utama dari MediaFire
-          7z x work/raw/s60v3.1_SDK.zip -owork/l1 -y > /dev/null
+          # Pastikan set_env.bat dan devices.xml tersedia di root SDK Portable
+          if [ ! -f work/out/SDK/devices.xml ]; then
+            cat << 'EOF' > work/out/SDK/devices.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <devices version="1.0">
+            <device id="S60_3rd_FP1" name="com.nokia.s60" default="yes" userdeletable="yes">
+              <epocroot>C:\Symbian\S60v3.1</epocroot>
+              <toolsroot>C:\Symbian\S60v3.1</toolsroot>
+            </device>
+          </devices>
+          EOF
+          fi
 
-          # Tahap 2: Bongkar InstallShield pembungkus luar (gunakan data1.hdr agar tidak duplikat)
-          idx=0
-          while IFS= read -r -d '' hdr; do
-            idx=$((idx + 1))
-            echo "Membongkar Outer InstallShield #$idx: $hdr"
-            mkdir -p "work/is1/pkg_$idx"
-            unshield -d "work/is1/pkg_$idx" x "$hdr" > /dev/null 2>&1 || true
-          done < <(find work/l1 -type f -iname "data1.hdr" -print0)
+          if [ ! -f work/out/SDK/set_env.bat ]; then
+            printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) (\r\n  if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\n  copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\n)\r\nset EPOCROOT=\\Symbian\\S60v3.1\\\r\nset PATH=C:\\Perl\\bin;C:\\GCCE\\bin;C:\\Symbian\\S60v3.1\\epoc32\\tools;C:\\Symbian\\S60v3.1\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v3.1 Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
+          fi
 
-          # Tahap 3: Bongkar semua EXE di dalam hasil ekstraksi tahap 2
-          eidx=0
-          while IFS= read -r -d '' exe; do
-            eidx=$((eidx + 1))
-            echo "Membongkar EXE #$eidx: $exe"
-            7z x "$exe" -owork/exe_ext/z_$eidx -y > /dev/null 2>&1 || true
-            innoextract -d work/exe_ext/inno_$eidx "$exe" > /dev/null 2>&1 || true
-            cabextract -d work/exe_ext/cab_$eidx "$exe" > /dev/null 2>&1 || true
-          done < <(find work/is1 -type f -iname "*.exe" -print0)
-
-          # Tahap 4: Bongkar InstallShield dalam
-          iidx=0
-          while IFS= read -r -d '' hdr2; do
-            iidx=$((iidx + 1))
-            echo "Membongkar Inner InstallShield #$iidx: $hdr2"
-            mkdir -p "work/is2/pkg_$iidx"
-            unshield -d "work/is2/pkg_$iidx" x "$hdr2" > /dev/null 2>&1 || true
-          done < <(find work/is1 work/exe_ext -type f -iname "data1.hdr" -print0)
-
-          # Tahap 5: Bongkar semua file .msi (ActivePerl)
-          midx=0
-          while IFS= read -r -d '' msi; do
-            midx=$((midx + 1))
-            echo "Membongkar MSI #$midx: $msi"
-            mkdir -p "work/msi/pkg_$midx"
-            msiextract -C "work/msi/pkg_$midx" "$msi" > /dev/null 2>&1 || true
-          done < <(find work/l1 work/is1 work/is2 work/exe_ext -type f -iname "*.msi" -print0)
-
-          # Tahap 6: Bongkar arsip ZIP/7Z bersarang
-          zidx=0
-          while IFS= read -r -d '' zf; do
-            zidx=$((zidx + 1))
-            echo "Membongkar arsip bersarang #$zidx: $zf"
-            7z x "$zf" -owork/l2/nested_$zidx -y > /dev/null 2>&1 || true
-          done < <(find work/is1 work/is2 work/exe_ext -type f \( -iname "*.zip" -o -iname "*.7z" \) -print0)
-
-      - name: Unduh GCCE_Installer.zip dari Release sdk1 & Bongkar Menjadi GCCE Portable
+      - name: Bongkar & Jadikan GCCE 3.4.3 Menjadi Portable
         run: |
           export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
           export WINEPREFIX="$PWD/work/wine"
           export WINEDEBUG=-all
 
-          GCCE_ZIP_URL="https://github.com/blueeyesx/SDK-Symbian-S60/releases/download/sdk1/GCCE_Installer.zip"
-          echo "Mengunduh GCCE_Installer.zip dari release sdk1..."
-          curl -L --retry 3 -o work/gcce_raw/GCCE_Installer.zip "$GCCE_ZIP_URL"
-          ls -lh work/gcce_raw/GCCE_Installer.zip
-
-          unzip -q -o work/gcce_raw/GCCE_Installer.zip -d work/gcce_ext/zip_content
+          unzip -q -o work/src_rel/GCCE_Installer.zip -d work/gcce_ext/zip_content
           ls -lh work/gcce_ext/zip_content/
 
-          # Coba ekstrak langsung arsip/installer di dalam GCCE_Installer.zip (7z / cabextract / innoextract / unzip)
+          # Coba ekstrak langsung file installer / arsip di dalam GCCE_Installer.zip
           for f in work/gcce_ext/zip_content/*; do
             [ -f "$f" ] || continue
             case "${f,,}" in
               *.txt|*.md|*.nfo) continue ;;
             esac
-            echo "Mencoba membongkar file installer GCCE: $f"
+            echo "Membongkar file GCCE: $f"
             7z x "$f" -owork/gcce_ext/7z_out -y > /dev/null 2>&1 || true
             cabextract -d work/gcce_ext/cab_out "$f" > /dev/null 2>&1 || true
             innoextract -d work/gcce_ext/inno_out "$f" > /dev/null 2>&1 || true
+            case "${f,,}" in
+              *.msi) msiextract -C work/gcce_ext/msi_out "$f" > /dev/null 2>&1 || true ;;
+            esac
           done
 
-          # Jika compiler arm-none-symbianelf-gcc.exe belum muncul dari ekstraksi arsip, jalankan installer di Wine
+          # Jika arm-none-symbianelf-gcc.exe belum muncul, jalankan installer di Wine
           GCCE_BIN_CHECK=$(find work/gcce_ext -type f -iname "arm-none-symbianelf-gcc.exe" | head -n 1)
           if [ -z "$GCCE_BIN_CHECK" ]; then
-            echo "Menyiapkan Wine prefix dan menjalankan installer GCCE 3.4.3..."
+            echo "Menjalankan installer GCCE 3.4.3 melalui Wine..."
             mkdir -p "$WINEPREFIX/drive_c/GCCE"
             xvfb-run -a wineboot --init || true
             timeout 30s wineserver -w 2>/dev/null || timeout 30s /usr/lib/wine/wineserver -w 2>/dev/null || true
@@ -162,83 +148,23 @@ jobs:
             fi
           fi
 
-          # Kumpulkan hasil GCCE Portable ke work/out/GCCE
           GCCE_EXE=$(find work/gcce_ext "$WINEPREFIX/drive_c" -type f -iname "arm-none-symbianelf-gcc.exe" 2>/dev/null | head -n 1)
           if [ -n "$GCCE_EXE" ]; then
             CUR_DIR=$(dirname "$GCCE_EXE")
             while [ "$CUR_DIR" != "/" ] && [ "$(basename "$CUR_DIR" | tr '[:upper:]' '[:lower:]')" = "bin" ]; do
               CUR_DIR=$(dirname "$CUR_DIR")
             done
-            GCCE_ROOT="$CUR_DIR"
-            echo "GCCE Portable root ditemukan di: $GCCE_ROOT"
-            cp -rf "$GCCE_ROOT"/. work/out/GCCE/
+            echo "GCCE Portable root ditemukan di: $CUR_DIR"
+            cp -rf "$CUR_DIR"/. work/out/GCCE/
           else
-            echo "Fallback: menyalin file hasil ekstraksi GCCE ke work/out/GCCE/"
+            echo "Fallback: menyalin hasil ekstraksi GCCE ke work/out/GCCE/"
             cp -rf work/gcce_ext/zip_content/. work/out/GCCE/ 2>/dev/null || true
-            for sub in 7z_out cab_out inno_out; do
+            for sub in 7z_out cab_out inno_out msi_out; do
               if [ -d "work/gcce_ext/$sub" ] && [ -n "$(ls -A "work/gcce_ext/$sub" 2>/dev/null)" ]; then
                 cp -rf "work/gcce_ext/$sub"/. work/out/GCCE/
               fi
             done
           fi
-
-      - name: Kumpulkan SDK & Perl Portable
-        run: |
-          # 1. Gabungkan seluruh folder epoc32 ke out/SDK/epoc32
-          mkdir -p work/out/SDK/epoc32
-          while IFS= read -r -d '' epoc; do
-            echo "Menggabungkan epoc32 dari: $epoc"
-            cp -rf "$epoc"/. work/out/SDK/epoc32/
-          done < <(find work/is2 work/exe_ext work/msi work/l2 -type d -iname "epoc32" -print0)
-
-          # Sertakan folder Examples dan S60Ex ke dalam SDK jika ada
-          for extra in Examples S60Ex; do
-            FOUND_EXTRA=$(find work/is2 work/l2 -type d -iname "$extra" | head -n 1)
-            if [ -n "$FOUND_EXTRA" ]; then
-              echo "Menyalin $extra ke SDK..."
-              mkdir -p "work/out/SDK/$extra"
-              cp -rf "$FOUND_EXTRA"/. "work/out/SDK/$extra/"
-            fi
-          done
-
-          # 2. Kumpulkan Perl (perl.exe)
-          PERL_EXE=$(find work/msi work/is2 work/exe_ext -type f -iname "perl.exe" | head -n 1)
-          if [ -n "$PERL_EXE" ]; then
-            PERL_ROOT=$(dirname "$(dirname "$PERL_EXE")")
-            echo "Menyalin Perl dari: $PERL_ROOT"
-            cp -rf "$PERL_ROOT"/. work/out/Perl/
-          fi
-
-          SDK_COUNT=$(find work/out/SDK/epoc32 -type f 2>/dev/null | wc -l)
-          GCCE_COUNT=$(find work/out/GCCE -type f 2>/dev/null | wc -l)
-          PERL_COUNT=$(find work/out/Perl -type f 2>/dev/null | wc -l)
-
-          echo "=========================================="
-          echo "HASIL EKSTRAKSI:"
-          echo "SDK (epoc32) : $SDK_COUNT file"
-          echo "GCCE         : $GCCE_COUNT file"
-          echo "Perl         : $PERL_COUNT file"
-          echo "=========================================="
-
-          if [ "$SDK_COUNT" -lt 50 ]; then
-            echo "ERROR: Folder epoc32 masih kosong. Struktur work/is2:"
-            find work/is2 -maxdepth 3
-            exit 1
-          fi
-
-      - name: Buat Script Portable & Kemas 3 File ZIP
-        run: |
-          printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) (\r\n  if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\n  copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\n)\r\nset EPOCROOT=\\Symbian\\S60v3.1\\\r\nset PATH=C:\\Perl\\bin;C:\\GCCE\\bin;C:\\Symbian\\S60v3.1\\epoc32\\tools;C:\\Symbian\\S60v3.1\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v3.1 Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
-
-          cat << 'EOF' > work/out/SDK/devices.xml
-          <?xml version="1.0" encoding="UTF-8"?>
-          <devices version="1.0">
-            <device id="S60_3rd_FP1" name="com.nokia.s60" default="yes" userdeletable="yes">
-              <epocroot>C:\Symbian\S60v3.1</epocroot>
-              <toolsroot>C:\Symbian\S60v3.1</toolsroot>
-            </device>
-          </devices>
-          EOF
 
           cat << 'EOF' > work/out/GCCE/INFO_GCCE_3.4.3.txt
           GCCE Toolchain (GCC 3.4.3) - Portable Package
@@ -246,39 +172,48 @@ jobs:
           Compiler   : arm-none-symbianelf-gcc (GCC 3.4.3 / CodeSourcery ARM 2005-q1c)
           Target OS  : Symbian OS v9.1 / v9.2 (S60 3rd Edition FP1 / S60v3.1)
           Target ABI : GCCE (ARM EABI / ARMV5)
-          Penggunaan : Ekstrak ke direktori GCCE (misalnya C:\GCCE atau folder portable Anda)
-                       dan pastikan folder bin-nya masuk ke PATH saat kompilasi (abld / make).
+          Penggunaan : Ekstrak ke folder GCCE tujuan (misalnya C:\GCCE atau folder portable Anda)
+                       dan arahkan PATH ke folder bin sebelum kompilasi.
           EOF
 
-          for dir in SDK GCCE Perl; do
-            count=$(find "work/out/$dir" -type f | wc -l)
-            if [ "$count" -eq 0 ]; then
-              echo "Komponen $dir tidak ditemukan di dalam arsip installer." > "work/out/$dir/README_STATUS.txt"
-            fi
-          done
+      - name: Kemas Ulang Menjadi 3 File ZIP Portable
+        run: |
+          SDK_COUNT=$(find work/out/SDK -type f 2>/dev/null | wc -l)
+          PERL_COUNT=$(find work/out/Perl -type f 2>/dev/null | wc -l)
+          GCCE_COUNT=$(find work/out/GCCE -type f 2>/dev/null | wc -l)
+
+          echo "=========================================="
+          echo "RINGKASAN FILE PORTABLE:"
+          echo "SDK  : $SDK_COUNT file"
+          echo "Perl : $PERL_COUNT file"
+          echo "GCCE : $GCCE_COUNT file"
+          echo "=========================================="
+
+          [ "$SDK_COUNT" -lt 10 ] && { echo "ERROR: Isi SDK kosong!"; exit 1; }
+          [ "$PERL_COUNT" -lt 5 ] && { echo "ERROR: Isi Perl kosong!"; exit 1; }
 
           (cd work/out/SDK && 7z a -tzip -mx=5 "../../dist/S60v3.1_SDK_Portable.zip" ./* > /dev/null)
-          (cd work/out/GCCE && 7z a -tzip -mx=5 "../../dist/GCCE_Portable.zip" ./* > /dev/null)
           (cd work/out/Perl && 7z a -tzip -mx=5 "../../dist/Perl_Portable.zip" ./* > /dev/null)
+          (cd work/out/GCCE && 7z a -tzip -mx=5 "../../dist/GCCE_Portable.zip" ./* > /dev/null)
 
           ls -lh work/dist/
 
-      - name: Upload 3 File ZIP ke GitHub Release Terbaru (Tag Unik per Build)
+      - name: Publish ke GitHub Release Baru (Tag Unik per Build)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: portable-sdk-r${{ github.run_number }}
           name: "Symbian S60v3.1 Portable SDK, Perl & GCCE 3.4.3 (Build #${{ github.run_number }})"
           body: |
-            Hasil ekstraksi otomatis menjadi 3 paket portable lengkap:
-            - **`S60v3.1_SDK_Portable.zip`** (Isi SDK `epoc32`, `Examples`, `S60Ex`, `devices.xml`, dan `set_env.bat`)
+            Paket portable lengkap (bersumber dari aset release `sdk1`, tanpa mengubah release lama):
+            - **`S60v3.1_SDK_Portable.zip`** (SDK Symbian S60v3.1 lengkap dengan `devices.xml` dan `set_env.bat`)
             - **`Perl_Portable.zip`** (ActivePerl 5.6.1.635 portable)
             - **`GCCE_Portable.zip`** (Toolchain **GCCE 3.4.3** / `arm-none-symbianelf` versi portable)
 
             ### Informasi Tambahan GCCE Versi 3.4.3
-            - **Rilis / Basis Toolchain:** GCC **3.4.3** (umumnya paket *CodeSourcery ARM 2005-q1c* untuk target `arm-none-symbianelf`).
-            - **Kompatibilitas Platform:** Digunakan untuk kompilasi target hardware **GCCE** pada **Symbian OS v9.1 / v9.2 (S60 3rd Edition / S60v3.1)**, baik di Windows maupun Winlator.
-            - **Catatan Penggunaan:** Ekstrak `GCCE_Portable.zip` ke lokasi tujuan (misalnya `C:\GCCE` atau folder portable Anda) dan arahkan `PATH` ke folder `bin` milik GCCE sebelum menjalankan `bldmake` / `abld build gcce urel` atau `urel`.
+            - **Versi & Basis Toolchain:** GCC **3.4.3** (*CodeSourcery ARM 2005-q1c*, target `arm-none-symbianelf`).
+            - **Target Platform:** Kompilasi target hardware **GCCE** pada **Symbian OS v9.1 / v9.2 (S60 3rd Edition FP1 / S60v3.1)** di Windows maupun Winlator.
+            - **Panduan Singkat:** Ekstrak `GCCE_Portable.zip` ke direktori tujuan (misalnya `C:\GCCE` atau direktori portable Anda) dan pastikan folder `bin`-nya ada di `PATH` saat menjalankan `bldmake` / `abld`.
           files: |
             work/dist/S60v3.1_SDK_Portable.zip
-            work/dist/GCCE_Portable.zip
             work/dist/Perl_Portable.zip
+            work/dist/GCCE_Portable.zip
