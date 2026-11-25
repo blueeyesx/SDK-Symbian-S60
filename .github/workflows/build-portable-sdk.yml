@@ -287,25 +287,43 @@ jobs:
       - name: Kemas S60v3.1_SDK_Portable.zip Lengkap (~315 MB)
         run: |
           export WINEPREFIX="$PWD/work/wine"
+          rm -rf work/out/SDK_Full
           mkdir -p work/out/SDK_Full work/dist
 
-          EPOC_DIR=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "epoc32" 2>/dev/null | head -n 1)
+          EPOC_DIR=""
+          for candidate in \
+            "$WINEPREFIX/drive_c/Symbian/S60v3.1/epoc32" \
+            "$WINEPREFIX/drive_c/S60v3.1/epoc32" \
+            "$WINEPREFIX/drive_c/Symbian/epoc32"; do
+            if [ -d "$candidate" ]; then
+              EPOC_DIR="$candidate"
+              break
+            fi
+          done
 
           if [ -z "$EPOC_DIR" ]; then
-            echo "ERROR: Folder epoc32 tidak ditemukan!"
-            find "$WINEPREFIX/drive_c" -maxdepth 4 -not -path "*/windows*"
-            exit 1
+            EPOC_DIR=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -maxdepth 5 -type d -iname "epoc32" 2>/dev/null | head -n 1)
           fi
 
-          SDK_ROOT=$(dirname "$EPOC_DIR")
-          echo "Root SDK lengkap ditemukan di: $SDK_ROOT"
-          ls -la "$SDK_ROOT"
-
-          cp -rf "$SDK_ROOT"/. work/out/SDK_Full/
+          if [ -n "$EPOC_DIR" ]; then
+            SDK_ROOT=$(dirname "$EPOC_DIR")
+            echo "Root SDK ditemukan di: $SDK_ROOT"
+            ls -la "$SDK_ROOT"
+            cp -rf "$SDK_ROOT"/. work/out/SDK_Full/
+          else
+            echo "Folder epoc32 tidak ditemukan di drive_c/extracted; menyalin komponen SDK dari hasil ekstraksi..."
+            for comp_dir in "epoc32" "S60Ex" "Examples" "S60Doc" "S60Tools"; do
+              FOUND_COMP=$(find "$PWD/work/extracted" -maxdepth 4 -type d -iname "$comp_dir" 2>/dev/null | head -n 1)
+              if [ -n "$FOUND_COMP" ]; then
+                echo "Menyalin komponen: $FOUND_COMP"
+                cp -rf "$FOUND_COMP" "work/out/SDK_Full/"
+              fi
+            done
+          fi
 
           for extra_dir in "S60Ex" "Examples" "S60Doc" "S60Tools"; do
             if [ ! -d "work/out/SDK_Full/$extra_dir" ]; then
-              FOUND_EXTRA=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type d -iname "$extra_dir" 2>/dev/null | head -n 1)
+              FOUND_EXTRA=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -maxdepth 5 -type d -iname "$extra_dir" 2>/dev/null | head -n 1)
               if [ -n "$FOUND_EXTRA" ]; then
                 echo "Menambahkan folder pelengkap SDK: $FOUND_EXTRA"
                 cp -rf "$FOUND_EXTRA" "work/out/SDK_Full/"
@@ -313,7 +331,7 @@ jobs:
             fi
           done
 
-          DEVICES_XML=$(find "$WINEPREFIX/drive_c" -type f -iname "devices.xml" 2>/dev/null | head -n 1)
+          DEVICES_XML=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -maxdepth 5 -type f -iname "devices.xml" 2>/dev/null | head -n 1)
           if [ -n "$DEVICES_XML" ]; then
             cp -f "$DEVICES_XML" work/out/SDK_Full/devices.xml
           fi
@@ -325,6 +343,12 @@ jobs:
           echo S60v3.1 Portable SDK Environment Ready (EPOCROOT=%EPOCROOT%)
           EOF
 
+          if [ -z "$(ls -A work/out/SDK_Full)" ]; then
+            echo "ERROR: Tidak ada konten SDK yang berhasil dikumpulkan ke work/out/SDK_Full!"
+            find "$WINEPREFIX/drive_c" -maxdepth 4 -not -path "*/windows*"
+            exit 1
+          fi
+
           echo "Membuat arsip S60v3.1_SDK_Portable.zip..."
           (cd work/out/SDK_Full && 7z a -tzip -mx=5 "../../dist/S60v3.1_SDK_Portable.zip" ./* > /dev/null)
           ls -lh work/dist/S60v3.1_SDK_Portable.zip
@@ -332,9 +356,10 @@ jobs:
       - name: Kemas Perl_Portable.zip (~8.16 MB)
         run: |
           export WINEPREFIX="$PWD/work/wine"
+          rm -rf work/out/Perl
           mkdir -p work/out/Perl work/dist
 
-          PERL_EXE=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -type f -iname "perl.exe" 2>/dev/null | head -n 1)
+          PERL_EXE=$(find "$WINEPREFIX/drive_c" "$PWD/work/extracted" -maxdepth 5 -type f -iname "perl.exe" 2>/dev/null | head -n 1)
           if [ -z "$PERL_EXE" ]; then
             echo "ERROR: Perl 5.6.1 tidak ditemukan!"
             exit 1
@@ -351,9 +376,10 @@ jobs:
         id: pack_gcce
         run: |
           export WINEPREFIX="$PWD/work/wine"
+          rm -rf work/out/GCCE_Installer
           mkdir -p work/out/GCCE_Installer work/dist
 
-          GCCE_RAW_EXE=$(find work/captured_exes work/extracted work/installers "$WINEPREFIX/drive_c" -type f -size +5M \( \
+          GCCE_RAW_EXE=$(find work/captured_exes work/extracted work/installers "$WINEPREFIX/drive_c" -maxdepth 6 -type f -size +5M \( \
             -iname "*csl*.exe" -o \
             -iname "*gcce*.exe" -o \
             -iname "*symbianelf*.exe" -o \
@@ -364,7 +390,7 @@ jobs:
           \) 2>/dev/null | head -n 1)
 
           if [ -z "$GCCE_RAW_EXE" ]; then
-            GCCE_RAW_EXE=$(find work/captured_exes work/extracted "$WINEPREFIX/drive_c" -type f -iname "*.exe" -size +5M \
+            GCCE_RAW_EXE=$(find work/captured_exes work/extracted "$WINEPREFIX/drive_c" -maxdepth 6 -type f -iname "*.exe" -size +5M \
               ! -iname "setup.exe" \
               ! -iname "idriver*.exe" \
               ! -iname "isbew*.exe" \
