@@ -1,1 +1,1 @@
-# SDK-Symbian-S60
+# SDK-Symbian-S60-Portable
