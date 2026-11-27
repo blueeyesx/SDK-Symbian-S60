@@ -1,12 +1,12 @@
-name: Build Portable Symbian S60v2 (2.0 CW) SDK (4 Packages)
+name: Build Portable Symbian S60v2 (2.1 .NET) SDK (4 Packages)
 
 on:
   workflow_dispatch:
     inputs:
-      mega_url:
-        description: 'Link MEGA SDK S60v2 (2.0 CW)'
+      mediafire_url:
+        description: 'Link MediaFire S60_SDK_2_1_NET.zip'
         required: true
-        default: 'https://mega.nz/file/H1NQFQbA#AyU-V09H0_Gfsnc9tprnLZHrInbA3Yq5-LXD4jE5UjU'
+        default: 'https://www.mediafire.com/download/87ul661njioxzx7/S60_SDK_2_1_NET.zip'
         type: string
 
 permissions:
@@ -20,16 +20,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Tools Ekstraksi, MEGA & Wine
+      - name: Install Tools Ekstraksi & Wine
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             p7zip-full unrar msitools cabextract innoextract unshield \
-            curl unzip python3 megatools wine xvfb openbox xdotool
+            curl unzip python3 wine xvfb openbox xdotool
 
-      - name: Unduh Arsip SDK S60v2 (2.0 CW) dari MEGA
+      - name: Unduh S60_SDK_2_1_NET.zip dari MediaFire
         env:
-          MEGA_URL: ${{ github.event.inputs.mega_url || 'https://mega.nz/file/H1NQFQbA#AyU-V09H0_Gfsnc9tprnLZHrInbA3Yq5-LXD4jE5UjU' }}
+          MF_URL: ${{ github.event.inputs.mediafire_url || 'https://www.mediafire.com/download/87ul661njioxzx7/S60_SDK_2_1_NET.zip' }}
         run: |
           mkdir -p work/src work/raw/lvl1 work/raw/lvl2 \
                    work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2 work/wine \
@@ -39,40 +39,74 @@ jobs:
                    work/out/JRE_IDE_InstallShield/InstallShield_Engine \
                    work/dist
 
-          echo "Mengunduh dari MEGA: $MEGA_URL"
-          megadl --path work/src "$MEGA_URL" || true
+          MF_URL="${MF_URL/http:\/\//https:\/\/}"
+          echo "Mengambil direct download link dari MediaFire: $MF_URL"
 
-          DOWNLOADED=$(find work/src -maxdepth 2 -type f | head -n 1)
-          if [ -z "$DOWNLOADED" ] || [ ! -s "$DOWNLOADED" ]; then
-            echo "ERROR: Gagal mengunduh file dari MEGA."
+          DIRECT_URL=$(python3 - "$MF_URL" << 'EOF'
+          import sys, re, base64, urllib.request, http.cookiejar
+
+          url = sys.argv[1]
+          cj = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+          opener.addheaders = [
+              ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
+              ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+          ]
+
+          resp = opener.open(url, timeout=60)
+          content_type = resp.headers.get("Content-Type", "")
+          if "application/zip" in content_type or "application/octet-stream" in content_type:
+              print(resp.geturl())
+              sys.exit(0)
+
+          html = resp.read().decode("utf-8", errors="ignore")
+
+          m_b64 = re.search(r'data-scrambled-url=["\']([^"\']+)["\']', html)
+          if m_b64:
+              try:
+                  decoded = base64.b64decode(m_b64.group(1)).decode("utf-8")
+                  if decoded.startswith("http"):
+                      print(decoded)
+                      sys.exit(0)
+              except Exception:
+                  pass
+
+          m_href = re.search(r'href=["\'](https?://download\d*\.mediafire\.com/[^"\']+)["\']', html)
+          if m_href:
+              print(m_href.group(1))
+              sys.exit(0)
+
+          sys.exit(1)
+          EOF
+          )
+
+          if [ -z "$DIRECT_URL" ]; then
+            echo "ERROR: Gagal mengekstrak direct link dari MediaFire."
             exit 1
           fi
 
-          echo "File terunduh: $DOWNLOADED"
-          ls -lh "$DOWNLOADED"
+          echo "Mengunduh arsip dari: $DIRECT_URL"
+          curl -fL \
+            -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" \
+            "$DIRECT_URL" -o work/src/s60_2_1_net_sdk.zip
 
-          EXT_LC="${DOWNLOADED##*.}"
-          EXT_LC=$(echo "$EXT_LC" | tr '[:upper:]' '[:lower:]')
-          case "$EXT_LC" in
-            zip|7z|rar|exe|iso|cab)
-              7z x "$DOWNLOADED" -owork/raw/lvl1 -y > /dev/null 2>&1 || \
-                unrar x -o+ "$DOWNLOADED" work/raw/lvl1/ > /dev/null 2>&1 || \
-                cabextract -d work/raw/lvl1 "$DOWNLOADED" > /dev/null 2>&1 || true
-              ;;
-            *)
-              cp -f "$DOWNLOADED" work/raw/lvl1/
-              ;;
-          esac
-
-          echo "Struktur awal hasil ekstraksi tahap 1:"
-          find work/raw/lvl1 -maxdepth 4
+          ls -lh work/src/s60_2_1_net_sdk.zip
+          if ! 7z t work/src/s60_2_1_net_sdk.zip > /dev/null 2>&1; then
+            echo "ERROR: File yang terunduh bukan arsip ZIP yang valid."
+            exit 1
+          fi
 
       - name: Bongkar Arsip & InstallShield CAB Berlapis
         run: |
+          7z x work/src/s60_2_1_net_sdk.zip -owork/raw/lvl1 -y > /dev/null
+
+          echo "Struktur awal hasil ekstraksi s60_2_1_net_sdk.zip:"
+          find work/raw/lvl1 -maxdepth 4
+
           while IFS= read -r -d '' arc; do
             base_lc=$(basename "$arc" | tr '[:upper:]' '[:lower:]')
             case "$base_lc" in
-              *perl*|*activestate*|*ap561*|*ap6*|*gcce*|*csl-arm*|*symbianelf*|*arm-none*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*plugin*) continue ;;
+              *perl*|*activestate*|*ap561*|*ap6*|*gcce*|*csl-arm*|*symbianelf*|*arm-none*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*vsnet*|*dotnet*|*plugin*) continue ;;
             esac
             echo "Membongkar arsip pembungkus: $arc"
             7z x "$arc" -owork/raw/lvl2 -y > /dev/null 2>&1 || true
@@ -102,8 +136,8 @@ jobs:
           \) ! -ipath "*epoc32*" ! -ipath "*_Support_*" -print0)
 
           if [ -z "$(ls -A work/out/Perl_Installer 2>/dev/null)" ]; then
-            cat << 'EOF' > work/out/Perl_Installer/INFO_PERL_S60V2_20CW.txt
-          Informasi ActivePerl untuk Symbian S60v2 (Series 60 SDK 2.0 CW / Symbian OS v7.0s)
+            cat << 'EOF' > work/out/Perl_Installer/INFO_PERL_S60V2_21NET.txt
+          Informasi ActivePerl untuk Symbian S60v2 (Series 60 SDK 2.1 .NET Edition / Symbian OS v7.0s)
           Gunakan ActivePerl 5.6.1.635 (atau 5.8.x kompatibel) dan pasang ke C:\Perl.
           EOF
           fi
@@ -117,9 +151,9 @@ jobs:
           \) ! -ipath "*_Support_*" -print0)
 
           if [ -z "$(ls -A work/out/GCCE_Installer 2>/dev/null)" ]; then
-            cat << 'EOF' > work/out/GCCE_Installer/INFO_COMPILER_S60V2_20CW.txt
-          Symbian OS v7.0s (S60v2 / SDK 2.0 CW) menggunakan toolchain GCC 2.95 internal
-          di dalam epoc32\gcc\bin (target armi / thumb), serta komponen CodeWarrior bila tersedia.
+            cat << 'EOF' > work/out/GCCE_Installer/INFO_COMPILER_S60V2_21NET.txt
+          Symbian OS v7.0s (S60v2 / SDK 2.1 .NET Edition) menggunakan toolchain GCC 2.95 internal
+          di dalam epoc32\gcc\bin (target armi / thumb), serta integrasi IDE bila tersedia.
           EOF
           fi
 
@@ -136,7 +170,7 @@ jobs:
           done < <(find work/raw work/sdk_ext -type f \( \
             -iname "*carbide*" -o -iname "*eclipse*" -o -iname "*codewarrior*" -o \
             -iname "*metrowerks*" -o -iname "*borland*" -o -iname "*cbuilder*" -o \
-            -iname "*msvc*" -o -iname "*addin*" -o \
+            -iname "*msvc*" -o -iname "*vsnet*" -o -iname "*dotnet*" -o -iname "*addin*" -o \
             -iname "*plugin*.exe" -o -iname "*plugin*.msi" -o -iname "*plugin*.zip" -o -iname "*plugin*.jar" \
           \) ! -ipath "*epoc32*" ! -ipath "*Doc*" ! -ipath "*_Support_*" -print0)
 
@@ -148,7 +182,7 @@ jobs:
                 *jre*|*j2re*|*java*)
                   cp -rf "$grp_dir" work/out/JRE_IDE_InstallShield/JRE_Installer/
                   ;;
-                *carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*plugin*|*ide*)
+                *carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*vsnet*|*dotnet*|*plugin*|*ide*)
                   cp -rf "$grp_dir" work/out/JRE_IDE_InstallShield/IDE_Plugins/
                   ;;
               esac
@@ -159,7 +193,7 @@ jobs:
           while IFS= read -r -d '' isfile; do
             base_lc=$(basename "$isfile" | tr '[:upper:]' '[:lower:]')
             case "$base_lc" in
-              *perl*|*activestate*|*ap561*|*ap6*|*gcce*|*csl*|*symbianelf*|*arm-none*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*plugin*) continue ;;
+              *perl*|*activestate*|*ap561*|*ap6*|*gcce*|*csl*|*symbianelf*|*arm-none*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*vsnet*|*dotnet*|*plugin*) continue ;;
             esac
             cp -f "$isfile" work/out/JRE_IDE_InstallShield/InstallShield_Engine/Setup_Root/
           done < <(find work/raw -type f -print0)
@@ -173,12 +207,12 @@ jobs:
           done
 
           if [ -z "$(find work/out/JRE_IDE_InstallShield -type f 2>/dev/null)" ]; then
-            cat << 'EOF' > work/out/JRE_IDE_InstallShield/INFO_EXTRAS_S60V2_20CW.txt
-          Tidak ditemukan file JRE/IDE/InstallShield terpisah di dalam arsip SDK S60v2 (2.0 CW).
+            cat << 'EOF' > work/out/JRE_IDE_InstallShield/INFO_EXTRAS_S60V2_21NET.txt
+          Tidak ditemukan file JRE/IDE/InstallShield terpisah di dalam arsip SDK S60v2 (2.1 .NET Edition).
           EOF
           fi
 
-      - name: Susun SDK S60v2 (2.0 CW) Menjadi Portable
+      - name: Susun SDK S60v2 (2.1 .NET Edition) Menjadi Portable
         run: |
           export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
@@ -200,15 +234,13 @@ jobs:
           while IFS= read -r -d '' cab_file; do
             cname_lc=$(basename "$cab_file" | tr '[:upper:]' '[:lower:]')
             case "$cname_lc" in
-              instmsi*) continue ;;
+              instmsi*|data1.cab) continue ;;
             esac
-            echo "Membongkar CAB: $cab_file"
-            unshield -d work/sdk_ext/unshield_lvl2 x "$cab_file" > /dev/null 2>&1 || \
-              unshield -O -d work/sdk_ext/unshield_lvl2 x "$cab_file" > /dev/null 2>&1 || true
-            cabextract -d work/raw/cab_extracted "$cab_file" > /dev/null 2>&1 || true
             7z x "$cab_file" -owork/raw/cab_extracted -y > /dev/null 2>&1 || true
+            cabextract -d work/raw/cab_extracted "$cab_file" > /dev/null 2>&1 || true
           done < <(find work/raw work/sdk_ext -type f -iname "*.cab" -print0)
 
+          # Normalisasi nama folder Epoc32 / EPOC32 -> epoc32
           while IFS= read -r -d '' cap_dir; do
             parent=$(dirname "$cap_dir")
             if [ ! -e "$parent/epoc32" ]; then
@@ -231,7 +263,7 @@ jobs:
               base_name=$(basename "$extra_dir")
               base_lc=$(echo "$base_name" | tr '[:upper:]' '[:lower:]')
               case "$base_lc" in
-                _support_*|selfregfiles*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*plugin*|*ide*) continue ;;
+                _support_*|selfregfiles*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*vsnet*|*dotnet*|*plugin*|*ide*) continue ;;
               esac
               if [ ! -d "$extra_dir/epoc32" ]; then
                 cp -rf "$extra_dir"/. work/out/SDK/
@@ -239,11 +271,12 @@ jobs:
             done
           done
 
+          # Fallback Wine dengan satu sesi Xvfb tetap hidup jika epoc32 belum ditemukan
           if [ "$EPOC_FOUND" -eq 0 ] && [ ! -d "work/out/SDK/epoc32" ]; then
             MAIN_SETUP=$(find work/raw -type f -iname "setup.exe" | head -n 1)
             if [ -n "$MAIN_SETUP" ]; then
-              echo "Menjalankan installer SDK S60v2 (2.0 CW) melalui Wine: $MAIN_SETUP"
-              mkdir -p "$WINEPREFIX/drive_c/Symbian/7.0s/Series60_v20_CW"
+              echo "Menjalankan installer SDK S60v2 (2.1 .NET Edition) melalui Wine: $MAIN_SETUP"
+              mkdir -p "$WINEPREFIX/drive_c/Symbian/7.0s/Series60_v21_NET"
 
               export DISPLAY=:99
               Xvfb :99 -screen 0 1024x768x24 -nolisten tcp > /tmp/xvfb.log 2>&1 &
@@ -288,24 +321,26 @@ jobs:
             find work/raw -maxdepth 4 -type f 2>/dev/null || true
             echo "=== LOG WINE ==="
             tail -n 60 work/wine_install.log 2>/dev/null || true
-            echo "ERROR: Folder epoc32 SDK S60v2 (2.0 CW) tidak ditemukan!"
+            echo "ERROR: Folder epoc32 SDK S60v2 (2.1 .NET Edition) tidak ditemukan!"
             exit 1
           fi
 
+          # Buat devices.xml untuk konfigurasi SDK S60v2 (2.1 .NET Edition) Portable
           if [ ! -f work/out/SDK/devices.xml ]; then
             cat << 'EOF' > work/out/SDK/devices.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <devices version="1.0">
-            <device id="S60_2nd_2.0_CW" name="com.nokia.series60" default="yes" userdeletable="yes">
-              <epocroot>C:\Symbian\S60v2_2.0_CW</epocroot>
-              <toolsroot>C:\Symbian\S60v2_2.0_CW</toolsroot>
+            <device id="S60_2nd_2.1_NET" name="com.nokia.series60" default="yes" userdeletable="yes">
+              <epocroot>C:\Symbian\S60v2_2.1_NET</epocroot>
+              <toolsroot>C:\Symbian\S60v2_2.1_NET</toolsroot>
             </device>
           </devices>
           EOF
           fi
 
+          # Buat set_env.bat untuk aktivasi environment SDK S60v2 (2.1 .NET Edition) Portable
           if [ ! -f work/out/SDK/set_env.bat ]; then
-            printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\nif defined COMMONPROGRAMFILES(x86) copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\nset EPOCROOT=\\Symbian\\S60v2_2.0_CW\\\r\nset PATH=C:\\Perl\\bin;C:\\Symbian\\S60v2_2.0_CW\\epoc32\\tools;C:\\Symbian\\S60v2_2.0_CW\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v2 (SDK 2.0 CW) Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
+            printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\nif defined COMMONPROGRAMFILES(x86) copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\nset EPOCROOT=\\Symbian\\S60v2_2.1_NET\\\r\nset PATH=C:\\Perl\\bin;C:\\Symbian\\S60v2_2.1_NET\\epoc32\\tools;C:\\Symbian\\S60v2_2.1_NET\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v2 (SDK 2.1 .NET Edition) Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
           fi
 
       - name: Kemas Ulang Menjadi 4 File ZIP
@@ -316,7 +351,7 @@ jobs:
           EXTRAS_COUNT=$(find work/out/JRE_IDE_InstallShield -type f 2>/dev/null | wc -l)
 
           echo "=========================================="
-          echo "RINGKASAN FILE HASIL EKSTRAKSI S60v2 (2.0 CW):"
+          echo "RINGKASAN FILE HASIL EKSTRAKSI S60v2 (2.1 .NET):"
           echo "1. SDK Portable            : $SDK_COUNT file"
           echo "2. Perl Installer          : $PERL_COUNT file"
           echo "3. GCCE Installer          : $GCCE_COUNT file"
@@ -325,7 +360,7 @@ jobs:
 
           [ "$SDK_COUNT" -lt 10 ] && { echo "ERROR: Isi SDK Portable kosong!"; exit 1; }
 
-          (cd work/out/SDK && 7z a -tzip -mx=5 "../../dist/S60v2_2.0_CW_SDK_Portable.zip" ./* > /dev/null)
+          (cd work/out/SDK && 7z a -tzip -mx=5 "../../dist/S60v2_2.1_NET_SDK_Portable.zip" ./* > /dev/null)
           (cd work/out/Perl_Installer && 7z a -tzip -mx=5 "../../dist/Perl_Installer.zip" ./* > /dev/null)
           (cd work/out/GCCE_Installer && 7z a -tzip -mx=5 "../../dist/GCCE_Installer.zip" ./* > /dev/null)
           (cd work/out/JRE_IDE_InstallShield && 7z a -tzip -mx=5 "../../dist/JRE_IDE_InstallShield.zip" ./* > /dev/null)
@@ -337,19 +372,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: portable-sdk-s60v2-20cw-r${{ github.run_number }}
-          name: "Symbian S60v2 (2.0 CW) Portable SDK, Perl, GCCE & Extras (Build #${{ github.run_number }})"
+          tag_name: portable-sdk-s60v2-21net-r${{ github.run_number }}
+          name: "Symbian S60v2 (2.1 .NET Edition) Portable SDK, Perl, GCCE & Extras (Build #${{ github.run_number }})"
           body: |
-            Hasil ekstraksi penuh SDK **Symbian S60v2 (Series 60 SDK 2.0 CW by CodeWarrior / Symbian OS v7.0s)** ke dalam **4 paket terpisah**:
-            1. **`S60v2_2.0_CW_SDK_Portable.zip`** — SDK Symbian S60v2 (2.0 CW) versi portable (`epoc32`, dokumentasi, `Examples`, `devices.xml` dengan ID `S60_2nd_2.0_CW`, dan `set_env.bat`).
-            2. **`Perl_Installer.zip`** — Installer ActivePerl jika dibundel atau informasi instalasi Perl untuk S60v2 (2.0 CW).
-            3. **`GCCE_Installer.zip`** — Installer/arsip compiler jika dibundel atau informasi penggunaan GCC 2.95 internal / CodeWarrior.
+            Hasil ekstraksi penuh SDK **Symbian S60v2 (Series 60 SDK 2.1 .NET Edition / Symbian OS v7.0s)** ke dalam **4 paket terpisah**:
+            1. **`S60v2_2.1_NET_SDK_Portable.zip`** — SDK Symbian S60v2 (2.1 .NET Edition) versi portable (`epoc32`, dokumentasi, `Examples`, `devices.xml` dengan ID `S60_2nd_2.1_NET`, dan `set_env.bat`).
+            2. **`Perl_Installer.zip`** — Installer ActivePerl jika dibundel atau informasi instalasi Perl untuk S60v2 (2.1 .NET Edition).
+            3. **`GCCE_Installer.zip`** — Installer/arsip compiler jika dibundel atau informasi penggunaan GCC 2.95 internal (`epoc32\gcc\bin`).
             4. **`JRE_IDE_InstallShield.zip`** — Paket pendamping berisi:
                - `JRE_Installer/` — Installer Java Runtime Environment (JRE) bawaan SDK (jika tersedia).
-               - `IDE_Plugins/` — Plugin IDE / CodeWarrior bawaan SDK (jika tersedia).
+               - `IDE_Plugins/` — Plugin IDE / .NET bawaan SDK (jika tersedia).
                - `InstallShield_Engine/` — File mesin InstallShield (`_Support_*`, `SelfRegFiles*`, `setup.exe`, `.cab`, `.hdr`, `layout.bin`, dll.).
           files: |
-            work/dist/S60v2_2.0_CW_SDK_Portable.zip
+            work/dist/S60v2_2.1_NET_SDK_Portable.zip
             work/dist/Perl_Installer.zip
             work/dist/GCCE_Installer.zip
             work/dist/JRE_IDE_InstallShield.zip
