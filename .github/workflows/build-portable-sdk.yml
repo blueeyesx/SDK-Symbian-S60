@@ -1,17 +1,17 @@
-name: Mirror SDK 3.1.0.1 FP2 S60v3 Symbian 9.2 (Oct 2006)
+name: Mirror SDK v3.2 1.11 FP2 S60v3 Symbian 9.3 (Jul 2008)
 
 on:
   workflow_dispatch:
     inputs:
-      source_url:
-        description: Link MediaFire file arsip SDK 3.1.0.1 FP2 S60v3 Symbian 9.2
+      mega_url:
+        description: Link MEGA file arsip SDK v3.2 1.11 FP2 S60v3 Symbian 9.3
         required: true
-        default: https://www.mediafire.com/download/9uc7fjb2ynmxlud/s60v3.1_SDK.zip
+        default: https://mega.nz/file/34lDkYiI#6N7vzXNWNKwizi6o7ZEfWSVFLTK442kOaE8ig6M1orA
         type: string
       tag_prefix:
         description: Prefix tag release
         required: true
-        default: mirror-s60v31
+        default: mirror-s60v32
         type: string
 
 permissions:
@@ -24,46 +24,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install tools unduh
+      - name: Install megatools
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl unzip python3 file
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y megatools curl unzip python3
 
-      - name: Download file asli dari MediaFire tanpa diubah
+      - name: Download file asli dari MEGA tanpa diubah
         env:
-          SOURCE_URL: ${{ github.event.inputs.source_url }}
+          MEGA_URL: ${{ github.event.inputs.mega_url }}
         run: |
           mkdir -p mirror_out
-          RAW_URL="${SOURCE_URL:-https://www.mediafire.com/download/9uc7fjb2ynmxlud/s60v3.1_SDK.zip}"
-          PAGE_HTML=$(curl -fsSL -A "Mozilla/5.0" "$RAW_URL" || true)
-          DIRECT_URL=$(printf "%s" "$PAGE_HTML" | grep -oE 'https?://download[0-9]+\.mediafire\.com/[^"'\'' <>]+' | head -n 1 || true)
-
-          if [ -z "$DIRECT_URL" ]; then
-            DIRECT_URL=$(printf "%s" "$PAGE_HTML" | grep -oE 'https?://[^"'\'' <>]*s60v3\.1_SDK\.zip[^"'\'' <>]*' | head -n 1 || true)
-          fi
-
-          if [ -n "$DIRECT_URL" ]; then
-            echo "Mengunduh dari link langsung MediaFire: $DIRECT_URL"
-            curl -fL -A "Mozilla/5.0" -o "mirror_out/s60v3.1_SDK.zip" "$DIRECT_URL"
-          else
-            echo "Mengunduh langsung dari URL sumber: $RAW_URL"
-            curl -fL -A "Mozilla/5.0" -o "mirror_out/s60v3.1_SDK.zip" "$RAW_URL"
-          fi
-
-          if file "mirror_out/s60v3.1_SDK.zip" 2>/dev/null | grep -qi "html"; then
-            echo "ERROR: File yang terunduh berupa halaman HTML, bukan arsip asli."
-            exit 1
-          fi
-
+          TARGET_URL="${MEGA_URL:-https://mega.nz/file/34lDkYiI#6N7vzXNWNKwizi6o7ZEfWSVFLTK442kOaE8ig6M1orA}"
+          TARGET_URL="${TARGET_URL/http:\/\//https:\/\/}"
+          megadl --path mirror_out "$TARGET_URL"
+          find mirror_out -mindepth 2 -type f -exec mv -f {} mirror_out/ \;
+          find mirror_out -mindepth 1 -type d -empty -delete 2>/dev/null || true
           ls -lh mirror_out/
 
       - name: Siapkan metadata release
         env:
           TAG_PREFIX: ${{ github.event.inputs.tag_prefix }}
-          SOURCE_URL: ${{ github.event.inputs.source_url }}
+          MEGA_URL: ${{ github.event.inputs.mega_url }}
         run: |
-          PREFIX_VAL="${TAG_PREFIX:-mirror-s60v31}"
-          SRC_VAL="${SOURCE_URL:-https://www.mediafire.com/download/9uc7fjb2ynmxlud/s60v3.1_SDK.zip}"
+          PREFIX_VAL="${TAG_PREFIX:-mirror-s60v32}"
+          SRC_VAL="${MEGA_URL:-https://mega.nz/file/34lDkYiI#6N7vzXNWNKwizi6o7ZEfWSVFLTK442kOaE8ig6M1orA}"
           FILE_PATH=$(find mirror_out -maxdepth 1 -type f | head -n 1)
           if [ -z "$FILE_PATH" ]; then
             echo "File hasil unduhan tidak ditemukan."
@@ -71,8 +55,8 @@ jobs:
           fi
           echo "FILE_PATH=$FILE_PATH" >> "$GITHUB_ENV"
           echo "TAG_NAME=${PREFIX_VAL}-r${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "RELEASE_NAME=Mirror SDK 3.1.0.1 FP2 S60v3 Symbian 9.2 (Oct 2006) #${{ github.run_number }}" >> "$GITHUB_ENV"
-          printf "Mirror langsung file asli tanpa ekstraksi atau perubahan isi.\nNama: SDK 3.1.0.1 FP2 S60v3 Symbian 9.2\nRelease date: October 2006\nSumber: %s\n" "$SRC_VAL" > release_body.txt
+          echo "RELEASE_NAME=Mirror SDK v3.2 1.11 FP2 S60v3 Symbian 9.3 (Jul 2008) #${{ github.run_number }}" >> "$GITHUB_ENV"
+          printf "Mirror langsung file asli tanpa ekstraksi atau perubahan isi.\nNama: SDK v3.2 1.11 FP2 S60v3 Symbian 9.3\nRelease date: July 2008\nSumber: %s\n" "$SRC_VAL" > release_body.txt
 
       - name: Publish GitHub Release
         env:
