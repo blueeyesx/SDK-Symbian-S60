@@ -103,7 +103,6 @@ jobs:
           echo "Struktur awal hasil ekstraksi s60_0.9_sdk.zip:"
           find work/raw/lvl1 -maxdepth 4
 
-          # Bongkar pembungkus tambahan jika ada (.zip / .7z / .rar / self-extracting .exe)
           while IFS= read -r -d '' arc; do
             base_lc=$(basename "$arc" | tr '[:upper:]' '[:lower:]')
             case "$base_lc" in
@@ -113,28 +112,21 @@ jobs:
             7z x "$arc" -owork/raw/lvl2 -y > /dev/null 2>&1 || true
           done < <(find work/raw/lvl1 -maxdepth 3 -type f \( -iname "*.exe" -o -iname "*.zip" -o -iname "*.7z" -o -iname "*.rar" \) -print0)
 
-          # Tahap 1 unshield: Bongkar data1.cab luar (InstallShield 5 / 6 / 7)
           while IFS= read -r -d '' cab1; do
             echo "Membongkar InstallShield CAB Tahap 1: $cab1"
             unshield -d work/sdk_ext/unshield_lvl1 x "$cab1" > /dev/null 2>&1 || \
               unshield -O -d work/sdk_ext/unshield_lvl1 x "$cab1" > /dev/null 2>&1 || true
           done < <(find work/raw -type f -iname "data1.cab" -print0)
 
-          # Tahap 2 unshield: Bongkar data1.cab dalam (jika bertingkat)
           while IFS= read -r -d '' cab2; do
             echo "Membongkar InstallShield CAB Tahap 2: $cab2"
             unshield -d work/sdk_ext/unshield_lvl2 x "$cab2" > /dev/null 2>&1 || \
               unshield -O -d work/sdk_ext/unshield_lvl2 x "$cab2" > /dev/null 2>&1 || true
           done < <(find work/sdk_ext/unshield_lvl1 -type f -iname "data1.cab" -print0)
 
-          echo "Daftar file .exe / .msi yang ditemukan di seluruh arsip:"
-          find work/raw work/sdk_ext -type f \( -iname "*.exe" -o -iname "*.msi" \) ! -ipath "*_Support_*"
-
       - name: Pisahkan Perl, GCCE, JRE, Plugin IDE & Mesin InstallShield
         run: |
-          # 1. Ambil Perl Installer (jika tersedia di dalam arsip)
           while IFS= read -r -d '' pfile; do
-            echo "Ditemukan Perl Installer: $pfile"
             cp -f "$pfile" work/out/Perl_Installer/
           done < <(find work/raw work/sdk_ext -type f \( \
             -iname "*perl*.msi" -o -iname "*perl*.exe" -o -iname "*perl*.zip" -o \
@@ -143,21 +135,13 @@ jobs:
           \) ! -ipath "*epoc32*" ! -ipath "*_Support_*" -print0)
 
           if [ -z "$(ls -A work/out/Perl_Installer 2>/dev/null)" ]; then
-            echo "Catatan: Arsip S60v1 (0.9) tidak membundel installer ActivePerl."
             cat << 'EOF' > work/out/Perl_Installer/INFO_PERL_S60V1_09.txt
           Informasi ActivePerl untuk Symbian S60v1 (Series 60 SDK 0.9 / Symbian OS v6.1)
-          ==============================================================================
-          Arsip sumber _s60+0.9+sdk.zip tidak menyertakan installer ActivePerl di dalamnya.
-
-          Solusi:
-          Gunakan ActivePerl-5.6.1.635-MSWin32-x86.msi (atau ActivePerl 5.6.1.x)
-          dan instal ke C:\Perl sebelum menjalankan set_env.bat.
+          Gunakan ActivePerl-5.6.1.635-MSWin32-x86.msi dan instal ke C:\Perl.
           EOF
           fi
 
-          # 2. Ambil GCCE Installer (jika tersedia; S60v1 0.9 memakai GCC 2.95 internal di epoc32\gcc\bin)
           while IFS= read -r -d '' gfile; do
-            echo "Ditemukan GCCE Installer: $gfile"
             cp -f "$gfile" work/out/GCCE_Installer/
           done < <(find work/raw work/sdk_ext -type f \( \
             -iname "*gcce*.exe" -o -iname "*gcce*.msi" -o -iname "*gcce*.zip" -o \
@@ -166,26 +150,13 @@ jobs:
           \) ! -ipath "*_Support_*" -print0)
 
           if [ -z "$(ls -A work/out/GCCE_Installer 2>/dev/null)" ]; then
-            echo "Catatan: S60v1 (0.9) menggunakan toolchain GCC 2.95 internal di dalam epoc32\gcc\bin."
             cat << 'EOF' > work/out/GCCE_Installer/INFO_COMPILER_S60V1_09.txt
-          Informasi Compiler Toolchain Symbian S60v1 (Series 60 SDK 0.9 / Symbian OS v6.1)
-          =================================================================================
-          Symbian OS v6.1 (S60v1 / SDK 0.9) tidak menggunakan compiler GCCE 3.4.3 terpisah
-          (GCCE 3.4.3 hanya untuk Symbian OS v9.x / S60v3 ke atas).
-
-          Toolchain compiler ARMv4 (GCC 2.9-psion-98r2 untuk target armi & thumb)
-          sudah terintegrasi langsung di dalam S60v1_0.9_SDK_Portable.zip pada folder:
-            epoc32\gcc\bin
-
-          Cukup jalankan set_env.bat dari folder SDK Portable, lalu kompilasi dengan:
-            bldmake bldfiles
-            abld build armi urel
+          Symbian OS v6.1 (S60v1 / SDK 0.9) menggunakan toolchain GCC 2.95 internal
+          di dalam epoc32\gcc\bin (target armi / thumb).
           EOF
           fi
 
-          # 3A. Ambil Installer Java Runtime Environment (JRE)
           while IFS= read -r -d '' jfile; do
-            echo "Ditemukan JRE Installer: $jfile"
             cp -f "$jfile" work/out/JRE_IDE_InstallShield/JRE_Installer/
           done < <(find work/raw work/sdk_ext -type f \( \
             -iname "*jre*.exe" -o -iname "*jre*.msi" -o -iname "*jre*.zip" -o \
@@ -193,9 +164,7 @@ jobs:
             -iname "*java*.exe" -o -iname "*java*.msi" \
           \) ! -ipath "*epoc32*" ! -ipath "*Doc*" ! -ipath "*_Support_*" -print0)
 
-          # 3B. Ambil Plugin IDE (CodeWarrior, Borland C++Builder, MSVC, Carbide, Eclipse, dll.)
           while IFS= read -r -d '' idefile; do
-            echo "Ditemukan Plugin IDE: $idefile"
             cp -f "$idefile" work/out/JRE_IDE_InstallShield/IDE_Plugins/
           done < <(find work/raw work/sdk_ext -type f \( \
             -iname "*carbide*" -o -iname "*eclipse*" -o -iname "*codewarrior*" -o \
@@ -204,7 +173,6 @@ jobs:
             -iname "*plugin*.exe" -o -iname "*plugin*.msi" -o -iname "*plugin*.zip" -o -iname "*plugin*.jar" \
           \) ! -ipath "*epoc32*" ! -ipath "*Doc*" ! -ipath "*_Support_*" -print0)
 
-          # Salin juga folder khusus IDE/JRE jika ada di hasil unshield
           for base_ext in work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2; do
             for grp_dir in "$base_ext"/*; do
               [ -d "$grp_dir" ] || continue
@@ -220,7 +188,6 @@ jobs:
             done
           done
 
-          # 3C. Ambil File Mesin InstallShield & Setup Bawaan
           mkdir -p work/out/JRE_IDE_InstallShield/InstallShield_Engine/Setup_Root
           while IFS= read -r -d '' isfile; do
             base_lc=$(basename "$isfile" | tr '[:upper:]' '[:lower:]')
@@ -230,7 +197,6 @@ jobs:
             cp -f "$isfile" work/out/JRE_IDE_InstallShield/InstallShield_Engine/Setup_Root/
           done < <(find work/raw -type f -print0)
 
-          # Salin seluruh folder _Support_* dan SelfRegFiles* dari unshield tahap 1 & tahap 2
           for lvl in unshield_lvl1 unshield_lvl2; do
             mkdir -p "work/out/JRE_IDE_InstallShield/InstallShield_Engine/$lvl"
             for sup_dir in "work/sdk_ext/$lvl"/_Support_* "work/sdk_ext/$lvl"/SelfRegFiles*; do
@@ -242,23 +208,31 @@ jobs:
           if [ -z "$(find work/out/JRE_IDE_InstallShield -type f 2>/dev/null)" ]; then
             cat << 'EOF' > work/out/JRE_IDE_InstallShield/INFO_EXTRAS_S60V1_09.txt
           Arsip sumber _s60+0.9+sdk.zip tidak memiliki file JRE/IDE/InstallShield terpisah.
-          Seluruh isi SDK sudah dikemas ke dalam S60v1_0.9_SDK_Portable.zip.
           EOF
           fi
-
-          echo "Isi work/out/Perl_Installer:"
-          ls -lh work/out/Perl_Installer/
-          echo "Isi work/out/GCCE_Installer:"
-          ls -lh work/out/GCCE_Installer/
 
       - name: Susun SDK S60v1 (0.9) Menjadi Portable
         run: |
           export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
           export WINEPREFIX="$PWD/work/wine"
-          export WINEDEBUG=-all
+          export WINEDEBUG=+err,+fixme
 
-          # Normalisasi nama folder Epoc32 / EPOC32 -> epoc32
+          mkdir -p work/raw/unpacked_setup
+
+          if [ -f "work/raw/lvl1/setup.exe" ]; then
+            echo "Mencoba membongkar work/raw/lvl1/setup.exe..."
+            7z x "work/raw/lvl1/setup.exe" -owork/raw/unpacked_setup -y > /dev/null 2>&1 || true
+            cabextract -d work/raw/unpacked_setup "work/raw/lvl1/setup.exe" > /dev/null 2>&1 || true
+            innoextract -d work/raw/unpacked_setup "work/raw/lvl1/setup.exe" > /dev/null 2>&1 || true
+
+            while IFS= read -r -d '' cab_new; do
+              echo "Membongkar CAB dari setup.exe: $cab_new"
+              unshield -d work/sdk_ext/unshield_lvl2 x "$cab_new" > /dev/null 2>&1 || \
+                unshield -O -d work/sdk_ext/unshield_lvl2 x "$cab_new" > /dev/null 2>&1 || true
+            done < <(find work/raw/unpacked_setup -type f -iname "data1.cab" -print0)
+          fi
+
           while IFS= read -r -d '' cap_dir; do
             parent=$(dirname "$cap_dir")
             if [ ! -e "$parent/epoc32" ]; then
@@ -266,7 +240,6 @@ jobs:
             fi
           done < <(find work/raw work/sdk_ext -type d -iname "epoc32" ! -name "epoc32" -print0 2>/dev/null)
 
-          # Gabungkan seluruh File Group / direktori yang memiliki folder epoc32 ke work/out/SDK/
           EPOC_FOUND=0
           while IFS= read -r -d '' epoc_path; do
             group_dir=$(dirname "$epoc_path")
@@ -275,8 +248,8 @@ jobs:
             EPOC_FOUND=$((EPOC_FOUND + 1))
           done < <(find work/raw work/sdk_ext -type d -name "epoc32" -print0 2>/dev/null)
 
-          # Gabungkan seluruh grup konten SDK lainnya (Dokumentasi, Series60Tools, Examples, dll.) kecuali _Support_, SelfRegFiles, JRE & IDE
-          for base_ext in work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2; do
+          for base_ext in work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2 work/raw/unpacked_setup; do
+            [ -d "$base_ext" ] || continue
             for extra_dir in "$base_ext"/*; do
               [ -d "$extra_dir" ] || continue
               base_name=$(basename "$extra_dir")
@@ -285,16 +258,13 @@ jobs:
                 _support_*|selfregfiles*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*plugin*|*ide*) continue ;;
               esac
               if [ ! -d "$extra_dir/epoc32" ]; then
-                echo "Menggabungkan komponen tambahan SDK: $extra_dir"
                 cp -rf "$extra_dir"/. work/out/SDK/
               fi
             done
           done
 
-          # Ekstrak Examples.zip dan salin PDF/EULA/ReleaseNotes ke dalam SDK Portable jika tersedia
           EXAMPLES_ZIP=$(find work/raw work/sdk_ext -type f -iname "Examples.zip" | head -n 1)
           if [ -n "$EXAMPLES_ZIP" ]; then
-            echo "Mengekstrak Examples.zip ke work/out/SDK/Examples..."
             mkdir -p work/out/SDK/Examples
             7z x "$EXAMPLES_ZIP" -owork/out/SDK/Examples -y > /dev/null 2>&1 || true
           fi
@@ -303,47 +273,16 @@ jobs:
             cp -f "$docfile" work/out/SDK/
           done < <(find work/raw work/sdk_ext -type f \( -iname "*.pdf" -o -iname "Nokia_EULA.txt" -o -iname "releasenotes.txt" -o -iname "readme*.txt" \) -print0)
 
-          # Fallback Wine (mode WoW64) jika epoc32 belum ditemukan
-          if [ "$EPOC_FOUND" -eq 0 ]; then
-            echo "Menjalankan installer SDK S60v1 (0.9) melalui Wine (WoW64)..."
+          if [ "$EPOC_FOUND" -eq 0 ] && [ -f "work/raw/lvl1/setup.exe" ]; then
+            echo "Menjalankan installer SDK S60v1 (0.9) melalui Wine..."
             mkdir -p "$WINEPREFIX/drive_c/Symbian/6.1/Series60"
-            xvfb-run -a wineboot --init || true
+            xvfb-run -a -s "-screen 0 1024x768x24" wineboot -u > work/wine_install.log 2>&1 || true
             timeout 30s wineserver -w 2>/dev/null || true
 
-            SDK_SETUP=$(find work/sdk_ext/unshield_lvl1 work/raw -type f \( -iname "setup.exe" -o -iname "*.exe" \) ! -ipath "*_Support_*" | head -n 1)
-            if [ -n "$SDK_SETUP" ]; then
-              echo "Target installer SDK: $SDK_SETUP"
-              export DISPLAY=:99
-              Xvfb :99 -screen 0 1024x768x16 >/dev/null 2>&1 &
-              XVFB_PID=$!
-              sleep 2
-              openbox >/dev/null 2>&1 &
-              OB_PID=$!
-              sleep 1
+            timeout 120s xvfb-run -a -s "-screen 0 1024x768x24" \
+              wine "work/raw/lvl1/setup.exe" >> work/wine_install.log 2>&1 || true
 
-              wine "$SDK_SETUP" > work/wine_install.log 2>&1 &
-              sleep 6
-              for i in $(seq 1 150); do
-                if ! pgrep -f -i "setup\.exe|ikernel|idriver|isbew|msiexec|_ins" >/dev/null 2>&1; then
-                  break
-                fi
-                for win_id in $(xdotool search --onlyvisible --name "" 2>/dev/null); do
-                  xdotool windowactivate --sync "$win_id" >/dev/null 2>&1 || true
-                  xdotool key --window "$win_id" Up >/dev/null 2>&1 || true
-                  xdotool key --window "$win_id" alt+a >/dev/null 2>&1 || true
-                  xdotool key --window "$win_id" alt+y >/dev/null 2>&1 || true
-                  xdotool key --window "$win_id" alt+n >/dev/null 2>&1 || true
-                  xdotool key --window "$win_id" alt+i >/dev/null 2>&1 || true
-                  xdotool key --window "$win_id" Return >/dev/null 2>&1 || true
-                done
-                sleep 3
-              done
-
-              timeout 20s wineserver -w 2>/dev/null || true
-              pkill -f -i "setup\.exe|ikernel|idriver|isbew|msiexec|_ins|wineserver|wine" >/dev/null 2>&1 || true
-              kill "$OB_PID" "$XVFB_PID" 2>/dev/null || true
-              wait "$OB_PID" "$XVFB_PID" 2>/dev/null || true
-            fi
+            timeout 20s wineserver -w 2>/dev/null || true
 
             WINE_EPOC=$(find "$WINEPREFIX/drive_c" -type d -iname "epoc32" 2>/dev/null | head -n 1)
             if [ -n "$WINE_EPOC" ]; then
@@ -352,13 +291,14 @@ jobs:
           fi
 
           if [ ! -d "work/out/SDK/epoc32" ]; then
+            echo "=== ISI FOLDER UNPACKED_SETUP ==="
+            find work/raw/unpacked_setup -maxdepth 3 2>/dev/null || true
             echo "=== LOG WINE ==="
-            cat work/wine_install.log 2>/dev/null || true
+            tail -n 100 work/wine_install.log 2>/dev/null || true
             echo "ERROR: Folder epoc32 SDK S60v1 (0.9) tidak ditemukan!"
             exit 1
           fi
 
-          # Buat devices.xml untuk konfigurasi SDK S60v1 (Series 60 SDK 0.9 / Symbian OS v6.1) Portable
           if [ ! -f work/out/SDK/devices.xml ]; then
             cat << 'EOF' > work/out/SDK/devices.xml
           <?xml version="1.0" encoding="UTF-8"?>
@@ -371,7 +311,6 @@ jobs:
           EOF
           fi
 
-          # Buat set_env.bat untuk aktivasi environment SDK S60v1 (0.9) Portable di Windows/Winlator
           if [ ! -f work/out/SDK/set_env.bat ]; then
             printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\nif defined COMMONPROGRAMFILES(x86) copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\nset EPOCROOT=\\Symbian\\S60v1_0.9\\\r\nset PATH=C:\\Perl\\bin;C:\\Symbian\\S60v1_0.9\\epoc32\\tools;C:\\Symbian\\S60v1_0.9\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v1 (Series 60 SDK 0.9) Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
           fi
@@ -411,16 +350,11 @@ jobs:
             Hasil ekstraksi penuh SDK **Symbian S60v1 (Series 60 SDK 0.9 / Symbian OS v6.1)** ke dalam **4 paket terpisah**:
             1. **`S60v1_0.9_SDK_Portable.zip`** — SDK Symbian S60v1 (0.9) versi portable lengkap (`epoc32`, toolchain GCC 2.95 ARMv4 internal, dokumentasi, `Examples`, `devices.xml` dengan ID `S60_1st_0.9`, dan `set_env.bat`).
             2. **`Perl_Installer.zip`** — Paket Perl (berisi installer ActivePerl jika dibundel atau info penggunaan ActivePerl 5.6.1.635).
-            3. **`GCCE_Installer.zip`** — Paket compiler (berisi info penggunaan GCC 2.95 internal `epoc32\gcc\bin` untuk target `armi`/`thumb`, karena GCCE 3.4.3 hanya digunakan pada Symbian OS v9.x / S60v3+).
+            3. **`GCCE_Installer.zip`** — Paket compiler (berisi info penggunaan GCC 2.95 internal `epoc32\gcc\bin` untuk target `armi`/`thumb`).
             4. **`JRE_IDE_InstallShield.zip`** — Paket pendamping berisi:
                - `JRE_Installer/` — Installer Java Runtime Environment (JRE) bawaan SDK (jika tersedia).
-               - `IDE_Plugins/` — Plugin IDE (CodeWarrior / Borland / MSVC / Carbide) bawaan SDK (jika tersedia).
+               - `IDE_Plugins/` — Plugin IDE bawaan SDK (jika tersedia).
                - `InstallShield_Engine/` — File mesin InstallShield (`_Support_*`, `SelfRegFiles*`, `setup.exe`, `.cab`, `.hdr`, `layout.bin`, dll.).
-
-            ### Panduan Penggunaan Singkat
-            1. Ekstrak **`S60v1_0.9_SDK_Portable.zip`** ke `C:\Symbian\S60v1_0.9` (atau direktori portable Anda).
-            2. Pastikan ActivePerl 5.6.1.635 terpasang di `C:\Perl`.
-            3. Jalankan `set_env.bat` di dalam folder SDK sebelum melakukan kompilasi (`bldmake bldfiles` lalu `abld build armi urel`).
           files: |
             work/dist/S60v1_0.9_SDK_Portable.zip
             work/dist/Perl_Installer.zip
