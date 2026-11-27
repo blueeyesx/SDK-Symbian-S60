@@ -1,12 +1,12 @@
-name: Build Portable Symbian S60v2 (2.0) SDK (4 Packages)
+name: Build Portable Symbian S60v2 (2.0 CW) SDK (4 Packages)
 
 on:
   workflow_dispatch:
     inputs:
       mega_url:
-        description: 'Link MEGA SDK S60v2 (2.0)'
+        description: 'Link MEGA SDK S60v2 (2.0 CW)'
         required: true
-        default: 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg'
+        default: 'https://mega.nz/file/H1NQFQbA#AyU-V09H0_Gfsnc9tprnLZHrInbA3Yq5-LXD4jE5UjU'
         type: string
 
 permissions:
@@ -27,9 +27,9 @@ jobs:
             p7zip-full unrar msitools cabextract innoextract unshield \
             curl unzip python3 megatools wine xvfb openbox xdotool
 
-      - name: Unduh Arsip SDK S60v2 (2.0) dari MEGA
+      - name: Unduh Arsip SDK S60v2 (2.0 CW) dari MEGA
         env:
-          MEGA_URL: ${{ github.event.inputs.mega_url || 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg' }}
+          MEGA_URL: ${{ github.event.inputs.mega_url || 'https://mega.nz/file/H1NQFQbA#AyU-V09H0_Gfsnc9tprnLZHrInbA3Yq5-LXD4jE5UjU' }}
         run: |
           mkdir -p work/src work/raw/lvl1 work/raw/lvl2 \
                    work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2 work/wine \
@@ -102,8 +102,8 @@ jobs:
           \) ! -ipath "*epoc32*" ! -ipath "*_Support_*" -print0)
 
           if [ -z "$(ls -A work/out/Perl_Installer 2>/dev/null)" ]; then
-            cat << 'EOF' > work/out/Perl_Installer/INFO_PERL_S60V2_20.txt
-          Informasi ActivePerl untuk Symbian S60v2 (Series 60 SDK 2.0 / Symbian OS v7.0s)
+            cat << 'EOF' > work/out/Perl_Installer/INFO_PERL_S60V2_20CW.txt
+          Informasi ActivePerl untuk Symbian S60v2 (Series 60 SDK 2.0 CW / Symbian OS v7.0s)
           Gunakan ActivePerl 5.6.1.635 (atau 5.8.x kompatibel) dan pasang ke C:\Perl.
           EOF
           fi
@@ -117,9 +117,9 @@ jobs:
           \) ! -ipath "*_Support_*" -print0)
 
           if [ -z "$(ls -A work/out/GCCE_Installer 2>/dev/null)" ]; then
-            cat << 'EOF' > work/out/GCCE_Installer/INFO_COMPILER_S60V2_20.txt
-          Symbian OS v7.0s (S60v2 / SDK 2.0) menggunakan toolchain GCC 2.95 internal
-          di dalam epoc32\gcc\bin (target armi / thumb), atau compiler IDE (CW/MSVC) jika tersedia.
+            cat << 'EOF' > work/out/GCCE_Installer/INFO_COMPILER_S60V2_20CW.txt
+          Symbian OS v7.0s (S60v2 / SDK 2.0 CW) menggunakan toolchain GCC 2.95 internal
+          di dalam epoc32\gcc\bin (target armi / thumb), serta komponen CodeWarrior bila tersedia.
           EOF
           fi
 
@@ -173,12 +173,12 @@ jobs:
           done
 
           if [ -z "$(find work/out/JRE_IDE_InstallShield -type f 2>/dev/null)" ]; then
-            cat << 'EOF' > work/out/JRE_IDE_InstallShield/INFO_EXTRAS_S60V2_20.txt
-          Tidak ditemukan file JRE/IDE/InstallShield terpisah di dalam arsip SDK S60v2 (2.0).
+            cat << 'EOF' > work/out/JRE_IDE_InstallShield/INFO_EXTRAS_S60V2_20CW.txt
+          Tidak ditemukan file JRE/IDE/InstallShield terpisah di dalam arsip SDK S60v2 (2.0 CW).
           EOF
           fi
 
-      - name: Susun SDK S60v2 (2.0) Menjadi Portable
+      - name: Susun SDK S60v2 (2.0 CW) Menjadi Portable
         run: |
           export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
@@ -240,8 +240,8 @@ jobs:
           if [ "$EPOC_FOUND" -eq 0 ] && [ ! -d "work/out/SDK/epoc32" ]; then
             MAIN_SETUP=$(find work/raw -type f -iname "setup.exe" | head -n 1)
             if [ -n "$MAIN_SETUP" ]; then
-              echo "Menjalankan installer SDK S60v2 (2.0) melalui Wine: $MAIN_SETUP"
-              mkdir -p "$WINEPREFIX/drive_c/Symbian/7.0s/Series60_v20"
+              echo "Menjalankan installer SDK S60v2 (2.0 CW) melalui Wine: $MAIN_SETUP"
+              mkdir -p "$WINEPREFIX/drive_c/Symbian/7.0s/Series60_v20_CW"
               xvfb-run -a -s "-screen 0 1024x768x24" wineboot -u > work/wine_install.log 2>&1 || true
               timeout 30s wineserver -w 2>/dev/null || true
 
@@ -271,26 +271,26 @@ jobs:
             find work/raw -maxdepth 4 -type f 2>/dev/null || true
             echo "=== LOG WINE ==="
             tail -n 60 work/wine_install.log 2>/dev/null || true
-            echo "ERROR: Folder epoc32 SDK S60v2 (2.0) tidak ditemukan!"
+            echo "ERROR: Folder epoc32 SDK S60v2 (2.0 CW) tidak ditemukan!"
             exit 1
           fi
 
-          # Buat devices.xml untuk konfigurasi SDK S60v2 (2.0) Portable
+          # Buat devices.xml untuk konfigurasi SDK S60v2 (2.0 CW) Portable
           if [ ! -f work/out/SDK/devices.xml ]; then
             cat << 'EOF' > work/out/SDK/devices.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <devices version="1.0">
-            <device id="S60_2nd_2.0" name="com.nokia.series60" default="yes" userdeletable="yes">
-              <epocroot>C:\Symbian\S60v2_2.0</epocroot>
-              <toolsroot>C:\Symbian\S60v2_2.0</toolsroot>
+            <device id="S60_2nd_2.0_CW" name="com.nokia.series60" default="yes" userdeletable="yes">
+              <epocroot>C:\Symbian\S60v2_2.0_CW</epocroot>
+              <toolsroot>C:\Symbian\S60v2_2.0_CW</toolsroot>
             </device>
           </devices>
           EOF
           fi
 
-          # Buat set_env.bat untuk aktivasi environment SDK S60v2 (2.0) Portable
+          # Buat set_env.bat untuk aktivasi environment SDK S60v2 (2.0 CW) Portable
           if [ ! -f work/out/SDK/set_env.bat ]; then
-            printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\nif defined COMMONPROGRAMFILES(x86) copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\nset EPOCROOT=\\Symbian\\S60v2_2.0\\\r\nset PATH=C:\\Perl\\bin;C:\\Symbian\\S60v2_2.0\\epoc32\\tools;C:\\Symbian\\S60v2_2.0\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v2 (SDK 2.0) Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
+            printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\nif defined COMMONPROGRAMFILES(x86) copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\nset EPOCROOT=\\Symbian\\S60v2_2.0_CW\\\r\nset PATH=C:\\Perl\\bin;C:\\Symbian\\S60v2_2.0_CW\\epoc32\\tools;C:\\Symbian\\S60v2_2.0_CW\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v2 (SDK 2.0 CW) Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
           fi
 
       - name: Kemas Ulang Menjadi 4 File ZIP
@@ -301,7 +301,7 @@ jobs:
           EXTRAS_COUNT=$(find work/out/JRE_IDE_InstallShield -type f 2>/dev/null | wc -l)
 
           echo "=========================================="
-          echo "RINGKASAN FILE HASIL EKSTRAKSI S60v2 (2.0):"
+          echo "RINGKASAN FILE HASIL EKSTRAKSI S60v2 (2.0 CW):"
           echo "1. SDK Portable            : $SDK_COUNT file"
           echo "2. Perl Installer          : $PERL_COUNT file"
           echo "3. GCCE Installer          : $GCCE_COUNT file"
@@ -310,7 +310,7 @@ jobs:
 
           [ "$SDK_COUNT" -lt 10 ] && { echo "ERROR: Isi SDK Portable kosong!"; exit 1; }
 
-          (cd work/out/SDK && 7z a -tzip -mx=5 "../../dist/S60v2_2.0_SDK_Portable.zip" ./* > /dev/null)
+          (cd work/out/SDK && 7z a -tzip -mx=5 "../../dist/S60v2_2.0_CW_SDK_Portable.zip" ./* > /dev/null)
           (cd work/out/Perl_Installer && 7z a -tzip -mx=5 "../../dist/Perl_Installer.zip" ./* > /dev/null)
           (cd work/out/GCCE_Installer && 7z a -tzip -mx=5 "../../dist/GCCE_Installer.zip" ./* > /dev/null)
           (cd work/out/JRE_IDE_InstallShield && 7z a -tzip -mx=5 "../../dist/JRE_IDE_InstallShield.zip" ./* > /dev/null)
@@ -322,19 +322,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: portable-sdk-s60v2-20-r${{ github.run_number }}
-          name: "Symbian S60v2 (2.0) Portable SDK, Perl, GCCE & Extras (Build #${{ github.run_number }})"
+          tag_name: portable-sdk-s60v2-20cw-r${{ github.run_number }}
+          name: "Symbian S60v2 (2.0 CW) Portable SDK, Perl, GCCE & Extras (Build #${{ github.run_number }})"
           body: |
-            Hasil ekstraksi penuh SDK **Symbian S60v2 (Series 60 SDK 2.0 / Symbian OS v7.0s)** ke dalam **4 paket terpisah**:
-            1. **`S60v2_2.0_SDK_Portable.zip`** — SDK Symbian S60v2 (2.0) versi portable (`epoc32`, dokumentasi, `Examples`, `devices.xml` dengan ID `S60_2nd_2.0`, dan `set_env.bat`).
-            2. **`Perl_Installer.zip`** — Installer ActivePerl jika dibundel atau informasi instalasi Perl untuk S60v2 (2.0).
-            3. **`GCCE_Installer.zip`** — Installer/arsip compiler jika dibundel atau informasi penggunaan GCC 2.95 internal (`epoc32\gcc\bin`).
+            Hasil ekstraksi penuh SDK **Symbian S60v2 (Series 60 SDK 2.0 CW by CodeWarrior / Symbian OS v7.0s)** ke dalam **4 paket terpisah**:
+            1. **`S60v2_2.0_CW_SDK_Portable.zip`** — SDK Symbian S60v2 (2.0 CW) versi portable (`epoc32`, dokumentasi, `Examples`, `devices.xml` dengan ID `S60_2nd_2.0_CW`, dan `set_env.bat`).
+            2. **`Perl_Installer.zip`** — Installer ActivePerl jika dibundel atau informasi instalasi Perl untuk S60v2 (2.0 CW).
+            3. **`GCCE_Installer.zip`** — Installer/arsip compiler jika dibundel atau informasi penggunaan GCC 2.95 internal / CodeWarrior.
             4. **`JRE_IDE_InstallShield.zip`** — Paket pendamping berisi:
                - `JRE_Installer/` — Installer Java Runtime Environment (JRE) bawaan SDK (jika tersedia).
-               - `IDE_Plugins/` — Plugin IDE bawaan SDK (jika tersedia).
+               - `IDE_Plugins/` — Plugin IDE / CodeWarrior bawaan SDK (jika tersedia).
                - `InstallShield_Engine/` — File mesin InstallShield (`_Support_*`, `SelfRegFiles*`, `setup.exe`, `.cab`, `.hdr`, `layout.bin`, dll.).
           files: |
-            work/dist/S60v2_2.0_SDK_Portable.zip
+            work/dist/S60v2_2.0_CW_SDK_Portable.zip
             work/dist/Perl_Installer.zip
             work/dist/GCCE_Installer.zip
             work/dist/JRE_IDE_InstallShield.zip
