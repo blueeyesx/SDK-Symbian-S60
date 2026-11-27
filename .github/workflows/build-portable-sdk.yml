@@ -1,12 +1,12 @@
-name: Build Portable Symbian S60v3.1 SDK (4 Packages)
+name: Build Portable Symbian S60v3.0 SDK (4 Packages)
 
 on:
   workflow_dispatch:
     inputs:
       mediafire_url:
-        description: 'Link MediaFire s60v3.1_SDK.zip'
+        description: 'Link MediaFire S60_3rd_SDK_v1.0.zip'
         required: true
-        default: 'https://www.mediafire.com/download/9uc7fjb2ynmxlud/s60v3.1_SDK.zip'
+        default: 'https://www.mediafire.com/download/kc94rnlrrs1wh90/S60_3rd_SDK_v1.0.zip'
         type: string
 
 permissions:
@@ -27,9 +27,9 @@ jobs:
             p7zip-full unrar msitools cabextract innoextract unshield \
             curl unzip python3 wine xvfb openbox xdotool
 
-      - name: Unduh s60v3.1_SDK.zip dari MediaFire
+      - name: Unduh S60_3rd_SDK_v1.0.zip dari MediaFire
         env:
-          MF_URL: ${{ github.event.inputs.mediafire_url || 'https://www.mediafire.com/download/9uc7fjb2ynmxlud/s60v3.1_SDK.zip' }}
+          MF_URL: ${{ github.event.inputs.mediafire_url || 'https://www.mediafire.com/download/kc94rnlrrs1wh90/S60_3rd_SDK_v1.0.zip' }}
         run: |
           mkdir -p work/src work/raw/lvl1 work/raw/lvl2 \
                    work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2 work/wine \
@@ -86,19 +86,19 @@ jobs:
           echo "Mengunduh arsip dari: $DIRECT_URL"
           curl -fL \
             -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" \
-            "$DIRECT_URL" -o work/src/s60v3.1_SDK.zip
+            "$DIRECT_URL" -o work/src/S60_3rd_SDK_v1.0.zip
 
-          ls -lh work/src/s60v3.1_SDK.zip
-          if ! 7z t work/src/s60v3.1_SDK.zip > /dev/null 2>&1; then
+          ls -lh work/src/S60_3rd_SDK_v1.0.zip
+          if ! 7z t work/src/S60_3rd_SDK_v1.0.zip > /dev/null 2>&1; then
             echo "ERROR: File yang terunduh bukan arsip ZIP yang valid."
             exit 1
           fi
 
       - name: Bongkar Arsip & InstallShield CAB Berlapis
         run: |
-          7z x work/src/s60v3.1_SDK.zip -owork/raw/lvl1 -y > /dev/null
+          7z x work/src/S60_3rd_SDK_v1.0.zip -owork/raw/lvl1 -y > /dev/null
 
-          echo "Struktur awal hasil ekstraksi s60v3.1_SDK.zip:"
+          echo "Struktur awal hasil ekstraksi S60_3rd_SDK_v1.0.zip:"
           find work/raw/lvl1 -maxdepth 4
 
           # Bongkar pembungkus tambahan jika ada (.zip / .7z / .rar / self-extracting .exe)
@@ -118,7 +118,7 @@ jobs:
               unshield -O -d work/sdk_ext/unshield_lvl1 x "$cab1" > /dev/null 2>&1 || true
           done < <(find work/raw -type f -iname "data1.cab" -print0)
 
-          # Tahap 2 unshield: Bongkar data1.cab dalam (SelfRegFiles2/data1.cab)
+          # Tahap 2 unshield: Bongkar data1.cab dalam (jika bertingkat)
           while IFS= read -r -d '' cab2; do
             echo "Membongkar InstallShield CAB Tahap 2: $cab2"
             unshield -d work/sdk_ext/unshield_lvl2 x "$cab2" > /dev/null 2>&1 || \
@@ -142,8 +142,8 @@ jobs:
             cp -f "$gfile" work/out/GCCE_Installer/
           done < <(find work/raw work/sdk_ext -type f \( \
             -iname "*gcce*.exe" -o -iname "*gcce*.msi" -o -iname "*gcce*.zip" -o \
-            -iname "*csl-arm*.exe" -o -iname "*csl-arm*.zip" -o -iname "*csl*arm*.exe" -o \
-            -iname "*symbianelf*.exe" -o -iname "*arm-none*.exe" -o -iname "*sourcery*.exe" \
+            -iname "*csl-arm*.exe" -o -iname "*csl-arm*.zip" -o -iname "*csl*arm*.exe" -o -iname "*csl*arm*.zip" -o \
+            -iname "*symbianelf*.exe" -o -iname "*symbianelf*.zip" -o -iname "*arm-none*.exe" -o -iname "*sourcery*.exe" \
           \) ! -ipath "*_Support_*" -print0)
 
           # 3A. Ambil Installer Java Runtime Environment (JRE)
@@ -207,7 +207,7 @@ jobs:
           echo "Isi work/out/JRE_IDE_InstallShield:"
           find work/out/JRE_IDE_InstallShield -maxdepth 3
 
-      - name: Susun SDK S60v3.1 Menjadi Portable
+      - name: Susun SDK S60v3.0 Menjadi Portable
         run: |
           export PATH="/usr/lib/wine:$PATH"
           unset WINEARCH
@@ -231,7 +231,7 @@ jobs:
             EPOC_FOUND=$((EPOC_FOUND + 1))
           done < <(find work/raw work/sdk_ext -type d -name "epoc32" -print0 2>/dev/null)
 
-          # Gabungkan seluruh grup konten SDK lainnya (Dokumentasi, S60Tools, dll.) kecuali _Support_, SelfRegFiles, JRE & IDE
+          # Gabungkan seluruh grup konten SDK lainnya (Dokumentasi, S60Tools, Examples, dll.) kecuali _Support_, SelfRegFiles, JRE & IDE
           for base_ext in work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2; do
             for extra_dir in "$base_ext"/*; do
               [ -d "$extra_dir" ] || continue
@@ -261,8 +261,8 @@ jobs:
 
           # Fallback Wine (mode WoW64) jika epoc32 belum ditemukan
           if [ "$EPOC_FOUND" -eq 0 ]; then
-            echo "Menjalankan installer SDK S60v3.1 melalui Wine (WoW64)..."
-            mkdir -p "$WINEPREFIX/drive_c/Symbian/S60v3.1"
+            echo "Menjalankan installer SDK S60v3.0 melalui Wine (WoW64)..."
+            mkdir -p "$WINEPREFIX/drive_c/Symbian/S60v3.0"
             xvfb-run -a wineboot --init || true
             timeout 30s wineserver -w 2>/dev/null || true
 
@@ -310,26 +310,26 @@ jobs:
           if [ ! -d "work/out/SDK/epoc32" ]; then
             echo "=== LOG WINE ==="
             cat work/wine_install.log 2>/dev/null || true
-            echo "ERROR: Folder epoc32 SDK S60v3.1 tidak ditemukan!"
+            echo "ERROR: Folder epoc32 SDK S60v3.0 tidak ditemukan!"
             exit 1
           fi
 
-          # Buat devices.xml untuk konfigurasi SDK S60v3.1 (S60 3rd Edition FP1) Portable
+          # Buat devices.xml untuk konfigurasi SDK S60v3.0 (S60 3rd Edition v1.0) Portable
           if [ ! -f work/out/SDK/devices.xml ]; then
             cat << 'EOF' > work/out/SDK/devices.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <devices version="1.0">
-            <device id="S60_3rd_FP1" name="com.nokia.s60" default="yes" userdeletable="yes">
-              <epocroot>C:\Symbian\S60v3.1</epocroot>
-              <toolsroot>C:\Symbian\S60v3.1</toolsroot>
+            <device id="S60_3rd" name="com.nokia.s60" default="yes" userdeletable="yes">
+              <epocroot>C:\Symbian\S60v3.0</epocroot>
+              <toolsroot>C:\Symbian\S60v3.0</toolsroot>
             </device>
           </devices>
           EOF
           fi
 
-          # Buat set_env.bat untuk aktivasi environment SDK S60v3.1 Portable di Windows/Winlator
+          # Buat set_env.bat untuk aktivasi environment SDK S60v3.0 Portable di Windows/Winlator
           if [ ! -f work/out/SDK/set_env.bat ]; then
-            printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\nif defined COMMONPROGRAMFILES(x86) copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\nset EPOCROOT=\\Symbian\\S60v3.1\\\r\nset PATH=C:\\Perl\\bin;C:\\GCCE\\bin;C:\\Symbian\\S60v3.1\\epoc32\\tools;C:\\Symbian\\S60v3.1\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v3.1 Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
+            printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\nif defined COMMONPROGRAMFILES(x86) copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\nset EPOCROOT=\\Symbian\\S60v3.0\\\r\nset PATH=C:\\Perl\\bin;C:\\GCCE\\bin;C:\\Symbian\\S60v3.0\\epoc32\\tools;C:\\Symbian\\S60v3.0\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v3.0 Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
           fi
 
       - name: Kemas Ulang Menjadi 4 File ZIP
@@ -340,7 +340,7 @@ jobs:
           EXTRAS_COUNT=$(find work/out/JRE_IDE_InstallShield -type f 2>/dev/null | wc -l)
 
           echo "=========================================="
-          echo "RINGKASAN FILE HASIL EKSTRAKSI S60v3.1:"
+          echo "RINGKASAN FILE HASIL EKSTRAKSI S60v3.0:"
           echo "1. SDK Portable            : $SDK_COUNT file"
           echo "2. Perl Installer          : $PERL_COUNT file"
           echo "3. GCCE Installer          : $GCCE_COUNT file"
@@ -352,7 +352,7 @@ jobs:
           [ "$GCCE_COUNT" -lt 1 ] && { echo "ERROR: File GCCE Installer tidak ditemukan di dalam arsip!"; exit 1; }
           [ "$EXTRAS_COUNT" -lt 1 ] && { echo "ERROR: File JRE / IDE / InstallShield tidak ditemukan!"; exit 1; }
 
-          (cd work/out/SDK && 7z a -tzip -mx=5 "../../dist/S60v3.1_SDK_Portable.zip" ./* > /dev/null)
+          (cd work/out/SDK && 7z a -tzip -mx=5 "../../dist/S60v3.0_SDK_Portable.zip" ./* > /dev/null)
           (cd work/out/Perl_Installer && 7z a -tzip -mx=5 "../../dist/Perl_Installer.zip" ./* > /dev/null)
           (cd work/out/GCCE_Installer && 7z a -tzip -mx=5 "../../dist/GCCE_Installer.zip" ./* > /dev/null)
           (cd work/out/JRE_IDE_InstallShield && 7z a -tzip -mx=5 "../../dist/JRE_IDE_InstallShield.zip" ./* > /dev/null)
@@ -364,24 +364,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: portable-sdk-s60v31-r${{ github.run_number }}
-          name: "Symbian S60v3.1 Portable SDK, Perl, GCCE & Extras (Build #${{ github.run_number }})"
+          tag_name: portable-sdk-s60v30-r${{ github.run_number }}
+          name: "Symbian S60v3.0 Portable SDK, Perl, GCCE & Extras (Build #${{ github.run_number }})"
           body: |
-            Hasil ekstraksi penuh SDK **Symbian S60v3.1 (S60 3rd Edition FP1 / Symbian OS v9.2)** ke dalam **4 paket terpisah**:
-            1. **`S60v3.1_SDK_Portable.zip`** — SDK Symbian S60v3.1 versi portable lengkap (`epoc32`, dokumentasi, `Examples`, `devices.xml`, dan `set_env.bat`).
-            2. **`Perl_Installer.zip`** — Installer ActivePerl (`ActivePerl-5.6.1.635-MSWin32-x86.msi`) bawaan paket SDK S60v3.1.
-            3. **`GCCE_Installer.zip`** — Installer toolchain GCCE (*arm-none-symbianelf*) bawaan paket SDK S60v3.1.
+            Hasil ekstraksi penuh SDK **Symbian S60v3.0 (S60 3rd Edition v1.0 / Symbian OS v9.1)** ke dalam **4 paket terpisah**:
+            1. **`S60v3.0_SDK_Portable.zip`** — SDK Symbian S60v3.0 versi portable lengkap (`epoc32`, dokumentasi, `Examples`, `devices.xml` dengan ID `S60_3rd`, dan `set_env.bat`).
+            2. **`Perl_Installer.zip`** — Installer ActivePerl bawaan paket SDK S60v3.0.
+            3. **`GCCE_Installer.zip`** — Installer toolchain GCCE (*arm-none-symbianelf*) bawaan paket SDK S60v3.0.
             4. **`JRE_IDE_InstallShield.zip`** — Paket pendamping berisi:
                - `JRE_Installer/` — Installer Java Runtime Environment (JRE) bawaan SDK.
                - `IDE_Plugins/` — Plugin IDE (Carbide.c++ / Eclipse / CodeWarrior) bawaan SDK.
                - `InstallShield_Engine/` — File mesin InstallShield (`_Support_*`, `SelfRegFiles*`, `setup.exe`, `.cab`, `.hdr`, `layout.bin`, dll.).
 
             ### Panduan Penggunaan Singkat
-            1. Ekstrak **`S60v3.1_SDK_Portable.zip`** ke `C:\Symbian\S60v3.1` (atau direktori portable Anda).
+            1. Ekstrak **`S60v3.0_SDK_Portable.zip`** ke `C:\Symbian\S60v3.0` (atau direktori portable Anda).
             2. Jalankan installer dari **`Perl_Installer.zip`** dan **`GCCE_Installer.zip`** (ke `C:\Perl` dan `C:\GCCE`).
             3. Jalankan `set_env.bat` di dalam folder SDK sebelum melakukan kompilasi dengan `bldmake` / `abld`.
           files: |
-            work/dist/S60v3.1_SDK_Portable.zip
+            work/dist/S60v3.0_SDK_Portable.zip
             work/dist/Perl_Installer.zip
             work/dist/GCCE_Installer.zip
             work/dist/JRE_IDE_InstallShield.zip
