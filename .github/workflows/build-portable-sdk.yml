@@ -9,7 +9,7 @@ on:
         default: "https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg"
         type: string
       tag_prefix:
-        description: "Prefix tag release (contoh: mirror-s60-v2-0)"
+        description: "Prefix tag release"
         required: true
         default: "mirror-s60-v2-0"
         type: string
@@ -25,65 +25,40 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Tools Unduh MEGA
+      - name: Install megatools
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            megatools curl unzip python3 python3-pip
-          pip3 install --break-system-packages mega.py > /dev/null 2>&1 || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y megatools curl unzip python3
 
       - name: Unduh File Asli dari MEGA Tanpa Diubah
         env:
-          MEGA_URL: ${{ github.event.inputs.mega_url || 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg' }}
+          MEGA_URL: ${{ github.event.inputs.mega_url }}
         run: |
           mkdir -p mirror_out
-
-          CLEAN_URL="${MEGA_URL/http:\/\//https:\/\/}"
-          echo "Mengunduh langsung dari MEGA: $CLEAN_URL"
-
-          megadl --path mirror_out "$CLEAN_URL" || true
-
-          if [ -z "$(ls -A mirror_out 2>/dev/null)" ]; then
-            echo "Mencoba fallback pengunduhan MEGA via Python..."
-            python3 - "$CLEAN_URL" << 'EOF'
-import sys
-try:
-    from mega import Mega
-    mega = Mega()
-    m = mega.login()
-    m.download_url(sys.argv[1], dest_path="mirror_out")
-except Exception as e:
-    print("Fallback gagal:", e)
-    sys.exit(1)
-EOF
-          fi
-
+          TARGET_URL="${MEGA_URL:-https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg}"
+          TARGET_URL="${TARGET_URL/http:\/\//https:\/\/}"
+          echo "Mengunduh dari: $TARGET_URL"
+          megadl --path mirror_out "$TARGET_URL"
           find mirror_out -mindepth 2 -type f -exec mv -f {} mirror_out/ \;
           find mirror_out -mindepth 1 -type d -empty -delete 2>/dev/null || true
-
-          if [ -z "$(ls -A mirror_out 2>/dev/null)" ]; then
-            echo "ERROR: Gagal mengunduh file dari MEGA atau folder kosong."
-            exit 1
-          fi
-
-          echo "File mirror siap diunggah apa adanya:"
           ls -lh mirror_out/
 
       - name: Siapkan Metadata Release
         env:
-          TAG_PREFIX: ${{ github.event.inputs.tag_prefix || 'mirror-s60-v2-0' }}
-          MEGA_URL: ${{ github.event.inputs.mega_url || 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg' }}
+          TAG_PREFIX: ${{ github.event.inputs.tag_prefix }}
+          MEGA_URL: ${{ github.event.inputs.mega_url }}
         run: |
+          PREFIX_VAL="${TAG_PREFIX:-mirror-s60-v2-0}"
+          SRC_VAL="${MEGA_URL:-https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg}"
           FILE_PATH=$(find mirror_out -maxdepth 1 -type f | head -n 1)
+          if [ -z "$FILE_PATH" ]; then
+            echo "ERROR: File hasil unduhan tidak ditemukan."
+            exit 1
+          fi
           echo "FILE_PATH=$FILE_PATH" >> "$GITHUB_ENV"
-          echo "TAG_NAME=${TAG_PREFIX}-r${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "RELEASE_NAME=Mirror MEGA (${TAG_PREFIX} - Build #${{ github.run_number }})" >> "$GITHUB_ENV"
-
-          cat << EOF > release_body.txt
-Mirror langsung file asli dari MEGA tanpa ekstraksi atau perubahan isi.
-
-Sumber: ${MEGA_URL}
-EOF
+          echo "TAG_NAME=${PREFIX_VAL}-r${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "RELEASE_NAME=Mirror MEGA (${PREFIX_VAL} - Build #${{ github.run_number }})" >> "$GITHUB_ENV"
+          printf "Mirror langsung file asli dari MEGA tanpa ekstraksi atau perubahan isi.\n\nSumber: %s\n" "$SRC_VAL" > release_body.txt
 
       - name: Publish Release
         env:
