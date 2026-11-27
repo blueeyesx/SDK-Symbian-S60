@@ -1,70 +1,47 @@
-name: Mirror S60v2 SDK 2.0 (Symbian 7.0 CodeWarrior) to GitHub Release
+name: Mirror SDK 2.0 S60v2 Symbian 7.0 CodeWarrior (Oct 2003)
 
 on:
   workflow_dispatch:
     inputs:
       mega_url:
-        description: "Link MEGA file arsip SDK 2.0 S60v2 CodeWarrior"
+        description: Link MEGA SDK 2.0 S60v2 CodeWarrior
         required: true
-        default: "https://mega.nz/#!H1NQFQbA!AyU-V09H0_Gfsnc9tprnLZHrInbA3Yq5-LXD4jE5UjU"
+        default: https://mega.nz/#!H1NQFQbA!AyU-V09H0_Gfsnc9tprnLZHrInbA3Yq5-LXD4jE5UjU
         type: string
       tag_prefix:
-        description: "Prefix tag release"
+        description: Prefix tag release
         required: true
-        default: "mirror-s60v2-20-cw-oct2003"
+        default: mirror-s60v2-20-cw-oct2003
         type: string
 
 permissions:
   contents: write
 
 jobs:
-  mirror-to-release:
+  mirror-sdk:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Tools Unduh MEGA
+      - name: Install megatools
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y megatools curl unzip python3 python3-pip
-          pip3 install --break-system-packages mega.py > /dev/null 2>&1 || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y megatools curl unzip python3
 
-      - name: Unduh File Asli dari MEGA Tanpa Diubah
+      - name: Download file asli dari MEGA tanpa diubah
         env:
           MEGA_URL: ${{ github.event.inputs.mega_url }}
         run: |
           mkdir -p mirror_out
           TARGET_URL="${MEGA_URL:-https://mega.nz/#!H1NQFQbA!AyU-V09H0_Gfsnc9tprnLZHrInbA3Yq5-LXD4jE5UjU}"
           TARGET_URL="${TARGET_URL/http:\/\//https:\/\/}"
-
-          echo "Mengunduh file asli dari MEGA: $TARGET_URL"
-          megadl --path mirror_out "$TARGET_URL" || true
-
-          if [ -z "$(ls -A mirror_out 2>/dev/null)" ]; then
-            echo "Mencoba fallback unduhan via mega.py..."
-            python3 -c '
-import sys
-from mega import Mega
-mega = Mega()
-m = mega.login()
-m.download_url(sys.argv[1], dest_path="mirror_out")
-' "$TARGET_URL" || true
-          fi
-
+          megadl --path mirror_out "$TARGET_URL"
           find mirror_out -mindepth 2 -type f -exec mv -f {} mirror_out/ \;
           find mirror_out -mindepth 1 -type d -empty -delete 2>/dev/null || true
-
-          if [ -z "$(ls -A mirror_out 2>/dev/null)" ]; then
-            echo "ERROR: Gagal mengunduh file dari MEGA atau folder kosong."
-            exit 1
-          fi
-
-          echo "File mirror siap diunggah apa adanya:"
           ls -lh mirror_out/
 
-      - name: Siapkan Metadata Release
+      - name: Siapkan metadata release
         env:
           TAG_PREFIX: ${{ github.event.inputs.tag_prefix }}
           MEGA_URL: ${{ github.event.inputs.mega_url }}
@@ -72,14 +49,16 @@ m.download_url(sys.argv[1], dest_path="mirror_out")
           PREFIX_VAL="${TAG_PREFIX:-mirror-s60v2-20-cw-oct2003}"
           SRC_VAL="${MEGA_URL:-https://mega.nz/#!H1NQFQbA!AyU-V09H0_Gfsnc9tprnLZHrInbA3Yq5-LXD4jE5UjU}"
           FILE_PATH=$(find mirror_out -maxdepth 1 -type f | head -n 1)
-
+          if [ -z "$FILE_PATH" ]; then
+            echo "File hasil unduhan tidak ditemukan."
+            exit 1
+          fi
           echo "FILE_PATH=$FILE_PATH" >> "$GITHUB_ENV"
           echo "TAG_NAME=${PREFIX_VAL}-r${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "RELEASE_NAME=Mirror SDK 2.0 S60v2 Symbian 7.0 CodeWarrior (Oct 2003) - Build #${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "RELEASE_NAME=Mirror SDK 2.0 S60v2 Symbian 7.0 by Code Warrior (Oct 2003) #${{ github.run_number }}" >> "$GITHUB_ENV"
+          printf "Mirror langsung file asli tanpa ekstraksi atau perubahan isi.\nNama: SDK 2.0 S60v2 Symbian 7.0 by Code Warrior\nRelease date: October 2003\nSumber: %s\n" "$SRC_VAL" > release_body.txt
 
-          printf "Mirror langsung file asli tanpa ekstraksi atau perubahan isi.\n\nSDK: Series 60 SDK 2.0 for Symbian OS (S60v2 / Symbian 7.0) by CodeWarrior (Release date: October 2003)\nSumber: %s\n" "$SRC_VAL" > release_body.txt
-
-      - name: Publish Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         uses: softprops/action-gh-release@v2
