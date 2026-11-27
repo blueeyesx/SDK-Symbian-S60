@@ -1,17 +1,17 @@
-name: Mirror S60 0.9 SDK (MediaFire) to GitHub Release
+name: Mirror MEGA Link to GitHub Release
 
 on:
   workflow_dispatch:
     inputs:
-      mediafire_url:
-        description: 'Link MediaFire file arsip SDK (default: S60 0.9 SDK)'
+      mega_url:
+        description: 'Link MEGA file arsip (termasuk bagian #key)'
         required: true
-        default: 'https://www.mediafire.com/download/18n6wo75k0svknt/_s60+0.9+sdk.zip'
+        default: 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg'
         type: string
       tag_prefix:
-        description: 'Prefix tag release (contoh: mirror-s60-09)'
+        description: 'Prefix tag release (contoh: mirror-mega)'
         required: true
-        default: 'mirror-s60-09'
+        default: 'mirror-mega'
         type: string
 
 permissions:
@@ -25,91 +25,65 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unduh File Asli dari MediaFire Tanpa Diubah
+      - name: Install Tools Unduh MEGA
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            megatools curl unzip python3 python3-pip
+          pip3 install --break-system-packages mega.py > /dev/null 2>&1 || true
+
+      - name: Unduh File Asli dari MEGA Tanpa Diubah
         env:
-          MF_URL: ${{ github.event.inputs.mediafire_url || 'https://www.mediafire.com/download/18n6wo75k0svknt/_s60+0.9+sdk.zip' }}
+          MEGA_URL: ${{ github.event.inputs.mega_url || 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg' }}
         run: |
           mkdir -p mirror_out
 
-          MF_URL="${MF_URL/http:\/\//https:\/\/}"
-          echo "Mengambil direct download link dari MediaFire: $MF_URL"
+          CLEAN_URL="${MEGA_URL/http:\/\//https:\/\/}"
+          echo "Mengunduh langsung dari MEGA: $CLEAN_URL"
 
-          DIRECT_URL=$(python3 - "$MF_URL" << 'EOF'
-          import sys, re, base64, urllib.request, http.cookiejar
+          megadl --path mirror_out "$CLEAN_URL" || true
 
-          url = sys.argv[1]
-          cj = http.cookiejar.CookieJar()
-          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
-          opener.addheaders = [
-              ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
-              ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
-          ]
-
-          resp = opener.open(url, timeout=60)
-          content_type = resp.headers.get("Content-Type", "")
-          if "application/zip" in content_type or "application/octet-stream" in content_type:
-              print(resp.geturl())
-              sys.exit(0)
-
-          html = resp.read().decode("utf-8", errors="ignore")
-
-          m_b64 = re.search(r'data-scrambled-url=["\']([^"\']+)["\']', html)
-          if m_b64:
-              try:
-                  decoded = base64.b64decode(m_b64.group(1)).decode("utf-8")
-                  if decoded.startswith("http"):
-                      print(decoded)
-                      sys.exit(0)
-              except Exception:
-                  pass
-
-          m_href = re.search(r'href=["\'](https?://download\d*\.mediafire\.com/[^"\']+)["\']', html)
-          if m_href:
-              print(m_href.group(1))
-              sys.exit(0)
-
-          sys.exit(1)
-          EOF
-          )
-
-          if [ -z "$DIRECT_URL" ]; then
-            echo "ERROR: Gagal mengekstrak direct link dari MediaFire."
-            exit 1
+          if [ -z "$(ls -A mirror_out 2>/dev/null)" ]; then
+            echo "Mencoba fallback pengunduhan MEGA via Python..."
+            python3 - "$CLEAN_URL" << 'EOF'
+            import sys
+            try:
+                from mega import Mega
+                mega = Mega()
+                m = mega.login()
+                m.download_url(sys.argv[1], dest_path="mirror_out")
+            except Exception as e:
+                print("Fallback gagal:", e)
+                sys.exit(1)
+            EOF
           fi
 
-          RAW_NAME=$(basename "${MF_URL%%\?*}")
-          RAW_NAME=$(python3 -c "import urllib.parse, sys; print(urllib.parse.unquote_plus(sys.argv[1]))" "$RAW_NAME")
-          if [ -z "$RAW_NAME" ]; then
-            RAW_NAME="_s60 0.9 sdk.zip"
-          fi
+          # Jika hasil unduhan berada di dalam subfolder, pindahkan ke mirror_out
+          find mirror_out -mindepth 2 -type f -exec mv -f {} mirror_out/ \;
+          find mirror_out -mindepth 1 -type d -empty -delete 2>/dev/null || true
 
-          echo "Mengunduh langsung dari: $DIRECT_URL"
-          curl -fL \
-            -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" \
-            "$DIRECT_URL" -o "mirror_out/$RAW_NAME"
-
-          if [ ! -s "mirror_out/$RAW_NAME" ]; then
-            echo "ERROR: File gagal diunduh atau kosong."
+          if [ -z "$(ls -A mirror_out 2>/dev/null)" ]; then
+            echo "ERROR: Gagal mengunduh file dari MEGA atau folder kosong."
             exit 1
           fi
 
           echo "File mirror siap diunggah apa adanya:"
-          ls -lh "mirror_out/$RAW_NAME"
+          ls -lh mirror_out/
 
       - name: Siapkan Metadata Release
         env:
-          TAG_PREFIX: ${{ github.event.inputs.tag_prefix || 'mirror-s60-09' }}
-          MF_URL: ${{ github.event.inputs.mediafire_url || 'https://www.mediafire.com/download/18n6wo75k0svknt/_s60+0.9+sdk.zip' }}
+          TAG_PREFIX: ${{ github.event.inputs.tag_prefix || 'mirror-mega' }}
+          MEGA_URL: ${{ github.event.inputs.mega_url || 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg' }}
         run: |
           FILE_PATH=$(find mirror_out -maxdepth 1 -type f | head -n 1)
           echo "FILE_PATH=$FILE_PATH" >> "$GITHUB_ENV"
           echo "TAG_NAME=${TAG_PREFIX}-r${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "RELEASE_NAME=Mirror S60 0.9 SDK (${TAG_PREFIX} - Build #${{ github.run_number }})" >> "$GITHUB_ENV"
+          echo "RELEASE_NAME=Mirror MEGA (${TAG_PREFIX} - Build #${{ github.run_number }})" >> "$GITHUB_ENV"
 
           cat << EOF > release_body.txt
-          Mirror langsung file asli tanpa ekstraksi atau perubahan isi.
+          Mirror langsung file asli dari MEGA tanpa ekstraksi atau perubahan isi.
 
-          Sumber: ${MF_URL}
+          Sumber: ${MEGA_URL}
           EOF
 
       - name: Publish Release
