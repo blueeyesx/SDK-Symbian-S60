@@ -185,27 +185,30 @@ jobs:
           export WINEPREFIX="$PWD/work/wine"
           export WINEDEBUG=+err,+fixme
 
-          mkdir -p work/raw/msi_extracted work/raw/cab_extracted
+          mkdir -p work/raw/msi_extracted work/raw/msi_clean work/raw/cab_extracted
 
           while IFS= read -r -d '' msi_file; do
             mname_lc=$(basename "$msi_file" | tr '[:upper:]' '[:lower:]')
             case "$mname_lc" in
               instmsi.msi) continue ;;
             esac
-            echo "Membongkar MSI via 7z: $msi_file"
+            echo "Membongkar MSI: $msi_file"
+            msiextract -C work/raw/msi_clean "$msi_file" > /dev/null 2>&1 || true
             7z x "$msi_file" -owork/raw/msi_extracted -y > /dev/null 2>&1 || true
           done < <(find work/raw work/sdk_ext -type f -iname "*.msi" -print0)
 
           while IFS= read -r -d '' cab_file; do
             cname_lc=$(basename "$cab_file" | tr '[:upper:]' '[:lower:]')
             case "$cname_lc" in
-              instmsi*|data1.cab) continue ;;
+              instmsi*) continue ;;
             esac
-            7z x "$cab_file" -owork/raw/cab_extracted -y > /dev/null 2>&1 || true
+            echo "Membongkar CAB: $cab_file"
+            unshield -d work/sdk_ext/unshield_lvl2 x "$cab_file" > /dev/null 2>&1 || \
+              unshield -O -d work/sdk_ext/unshield_lvl2 x "$cab_file" > /dev/null 2>&1 || true
             cabextract -d work/raw/cab_extracted "$cab_file" > /dev/null 2>&1 || true
+            7z x "$cab_file" -owork/raw/cab_extracted -y > /dev/null 2>&1 || true
           done < <(find work/raw work/sdk_ext -type f -iname "*.cab" -print0)
 
-          # Normalisasi nama folder Epoc32 / EPOC32 -> epoc32
           while IFS= read -r -d '' cap_dir; do
             parent=$(dirname "$cap_dir")
             if [ ! -e "$parent/epoc32" ]; then
@@ -221,7 +224,7 @@ jobs:
             EPOC_FOUND=$((EPOC_FOUND + 1))
           done < <(find work/raw work/sdk_ext -mindepth 2 -type d -name "epoc32" ! -path "work/out/*" -print0 2>/dev/null)
 
-          for base_ext in work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2 work/raw/msi_extracted work/raw/cab_extracted; do
+          for base_ext in work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2 work/raw/msi_clean work/raw/cab_extracted; do
             [ -d "$base_ext" ] || continue
             for extra_dir in "$base_ext"/*; do
               [ -d "$extra_dir" ] || continue
@@ -236,22 +239,36 @@ jobs:
             done
           done
 
-          # Fallback Wine jika epoc32 belum ditemukan
           if [ "$EPOC_FOUND" -eq 0 ] && [ ! -d "work/out/SDK/epoc32" ]; then
             MAIN_SETUP=$(find work/raw -type f -iname "setup.exe" | head -n 1)
             if [ -n "$MAIN_SETUP" ]; then
               echo "Menjalankan installer SDK S60v2 (2.0 CW) melalui Wine: $MAIN_SETUP"
               mkdir -p "$WINEPREFIX/drive_c/Symbian/7.0s/Series60_v20_CW"
-              xvfb-run -a -s "-screen 0 1024x768x24" wineboot -u > work/wine_install.log 2>&1 || true
+
+              export DISPLAY=:99
+              Xvfb :99 -screen 0 1024x768x24 -nolisten tcp > /tmp/xvfb.log 2>&1 &
+              XVFB_PID=$!
+              sleep 2
+
+              wineboot -u > work/wine_install.log 2>&1 || true
               timeout 30s wineserver -w 2>/dev/null || true
 
-              timeout 120s xvfb-run -a -s "-screen 0 1024x768x24" \
-                wine "$MAIN_SETUP" >> work/wine_install.log 2>&1 || true
+              timeout 150s wine "$MAIN_SETUP" >> work/wine_install.log 2>&1 || true
               timeout 20s wineserver -w 2>/dev/null || true
 
-              WINE_EPOC=$(find "$WINEPREFIX/drive_c" -type d -iname "epoc32" 2>/dev/null | head -n 1)
+              kill "$XVFB_PID" 2>/dev/null || true
+
+              while IFS= read -r -d '' cap_dir; do
+                parent=$(dirname "$cap_dir")
+                if [ ! -e "$parent/epoc32" ]; then
+                  mv "$cap_dir" "$parent/epoc32"
+                fi
+              done < <(find "$WINEPREFIX/drive_c" -type d -iname "epoc32" ! -name "epoc32" -print0 2>/dev/null)
+
+              WINE_EPOC=$(find "$WINEPREFIX/drive_c" -type d -name "epoc32" 2>/dev/null | head -n 1)
               if [ -n "$WINE_EPOC" ]; then
                 cp -rf "$(dirname "$WINE_EPOC")"/. work/out/SDK/
+                EPOC_FOUND=$((EPOC_FOUND + 1))
               fi
             fi
           fi
@@ -275,7 +292,6 @@ jobs:
             exit 1
           fi
 
-          # Buat devices.xml untuk konfigurasi SDK S60v2 (2.0 CW) Portable
           if [ ! -f work/out/SDK/devices.xml ]; then
             cat << 'EOF' > work/out/SDK/devices.xml
           <?xml version="1.0" encoding="UTF-8"?>
@@ -288,7 +304,6 @@ jobs:
           EOF
           fi
 
-          # Buat set_env.bat untuk aktivasi environment SDK S60v2 (2.0 CW) Portable
           if [ ! -f work/out/SDK/set_env.bat ]; then
             printf '@echo off\r\nif not exist "%%COMMONPROGRAMFILES%%\\Symbian" mkdir "%%COMMONPROGRAMFILES%%\\Symbian"\r\ncopy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES%%\\Symbian\\devices.xml" >nul\r\nif defined COMMONPROGRAMFILES(x86) if not exist "%%COMMONPROGRAMFILES(x86)%%\\Symbian" mkdir "%%COMMONPROGRAMFILES(x86)%%\\Symbian"\r\nif defined COMMONPROGRAMFILES(x86) copy /Y "%%~dp0devices.xml" "%%COMMONPROGRAMFILES(x86)%%\\Symbian\\devices.xml" >nul\r\nset EPOCROOT=\\Symbian\\S60v2_2.0_CW\\\r\nset PATH=C:\\Perl\\bin;C:\\Symbian\\S60v2_2.0_CW\\epoc32\\tools;C:\\Symbian\\S60v2_2.0_CW\\epoc32\\gcc\\bin;%%PATH%%\r\necho [OK] Environment Symbian S60v2 (SDK 2.0 CW) Portable siap digunakan!\r\n' > work/out/SDK/set_env.bat
           fi
