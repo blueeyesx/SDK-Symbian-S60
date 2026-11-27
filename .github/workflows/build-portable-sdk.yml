@@ -51,9 +51,8 @@ jobs:
           echo "File mirror siap diunggah apa adanya:"
           ls -lh "mirror_out/$RAW_NAME"
 
-      - name: Upload ke GitHub Release Baru
+      - name: Siapkan Metadata Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_PREFIX: ${{ github.event.inputs.tag_prefix || 'mirror-ngage-2x' }}
           SRC_URL: ${{ github.event.inputs.archive_url || 'https://archive.org/download/nokia_sdks_n_dev_tools/n-gage_2.x_SDK.zip' }}
         run: |
@@ -61,7 +60,12 @@ jobs:
           echo "FILE_PATH=$FILE_PATH" >> "$GITHUB_ENV"
           echo "TAG_NAME=${TAG_PREFIX}-r${{ github.run_number }}" >> "$GITHUB_ENV"
           echo "RELEASE_NAME=Mirror SDK (${TAG_PREFIX} - Build #${{ github.run_number }})" >> "$GITHUB_ENV"
-          echo "RELEASE_BODY=Mirror langsung file asli tanpa ekstraksi atau perubahan isi."$'\n\n'"Sumber: ${SRC_URL}" >> "$GITHUB_ENV"
+
+          cat << EOF > release_body.txt
+          Mirror langsung file asli tanpa ekstraksi atau perubahan isi.
+
+          Sumber: ${SRC_URL}
+          EOF
 
       - name: Publish Release
         env:
@@ -70,5 +74,5 @@ jobs:
         with:
           tag_name: ${{ env.TAG_NAME }}
           name: ${{ env.RELEASE_NAME }}
-          body: ${{ env.RELEASE_BODY }}
+          body_path: release_body.txt
           files: ${{ env.FILE_PATH }}
