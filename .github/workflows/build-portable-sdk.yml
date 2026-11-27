@@ -1,17 +1,17 @@
-name: Mirror SDK 2.8 FP2 S60v2 Symbian 8.0 (2005)
+name: Mirror SDK 3.1.0 Pre-FP1 S60v3 Symbian 9.1 (Jan 2006)
 
 on:
   workflow_dispatch:
     inputs:
       source_url:
-        description: Link arsip SDK 2.8 FP2 S60v2 Symbian 8.0 (2005)
+        description: Link MediaFire file arsip SDK 3.1.0 Pre-FP1 S60v3 Symbian 9.1
         required: true
-        default: https://archive.org/download/nokia_sdks_n_dev_tools/s60_2nd_sdk_fp3.zip
+        default: http://www.mediafire.com/download/kc94rnlrrs1wh90/S60_3rd_SDK_v1.0.zip
         type: string
       tag_prefix:
         description: Prefix tag release
         required: true
-        default: mirror-s60v28
+        default: mirror-s60v31
         type: string
 
 permissions:
@@ -29,16 +29,28 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl unzip python3 file
 
-      - name: Download file asli tanpa diubah
+      - name: Download file asli dari MediaFire tanpa diubah
         env:
           SOURCE_URL: ${{ github.event.inputs.source_url }}
         run: |
           mkdir -p mirror_out
-          TARGET_URL="${SOURCE_URL:-https://archive.org/download/nokia_sdks_n_dev_tools/s60_2nd_sdk_fp3.zip}"
-          echo "Mengunduh file asli dari: $TARGET_URL"
-          curl -fL -A "Mozilla/5.0" -o "mirror_out/s60_2nd_sdk_fp3.zip" "$TARGET_URL"
+          RAW_URL="${SOURCE_URL:-http://www.mediafire.com/download/kc94rnlrrs1wh90/S60_3rd_SDK_v1.0.zip}"
+          PAGE_HTML=$(curl -fsSL -A "Mozilla/5.0" "$RAW_URL" || true)
+          DIRECT_URL=$(printf "%s" "$PAGE_HTML" | grep -oE 'https?://download[0-9]+\.mediafire\.com/[^"'\'' <>]+' | head -n 1 || true)
 
-          if file "mirror_out/s60_2nd_sdk_fp3.zip" 2>/dev/null | grep -qi "html"; then
+          if [ -z "$DIRECT_URL" ]; then
+            DIRECT_URL=$(printf "%s" "$PAGE_HTML" | grep -oE 'https?://[^"'\'' <>]*S60_3rd_SDK_v1\.0\.zip[^"'\'' <>]*' | head -n 1 || true)
+          fi
+
+          if [ -n "$DIRECT_URL" ]; then
+            echo "Mengunduh dari link langsung MediaFire: $DIRECT_URL"
+            curl -fL -A "Mozilla/5.0" -o "mirror_out/S60_3rd_SDK_v1.0.zip" "$DIRECT_URL"
+          else
+            echo "Mengunduh langsung dari URL sumber: $RAW_URL"
+            curl -fL -A "Mozilla/5.0" -o "mirror_out/S60_3rd_SDK_v1.0.zip" "$RAW_URL"
+          fi
+
+          if file "mirror_out/S60_3rd_SDK_v1.0.zip" 2>/dev/null | grep -qi "html"; then
             echo "ERROR: File yang terunduh berupa halaman HTML, bukan arsip asli."
             exit 1
           fi
@@ -50,8 +62,8 @@ jobs:
           TAG_PREFIX: ${{ github.event.inputs.tag_prefix }}
           SOURCE_URL: ${{ github.event.inputs.source_url }}
         run: |
-          PREFIX_VAL="${TAG_PREFIX:-mirror-s60v28}"
-          SRC_VAL="${SOURCE_URL:-https://archive.org/download/nokia_sdks_n_dev_tools/s60_2nd_sdk_fp3.zip}"
+          PREFIX_VAL="${TAG_PREFIX:-mirror-s60v31}"
+          SRC_VAL="${SOURCE_URL:-http://www.mediafire.com/download/kc94rnlrrs1wh90/S60_3rd_SDK_v1.0.zip}"
           FILE_PATH=$(find mirror_out -maxdepth 1 -type f | head -n 1)
           if [ -z "$FILE_PATH" ]; then
             echo "File hasil unduhan tidak ditemukan."
@@ -59,8 +71,8 @@ jobs:
           fi
           echo "FILE_PATH=$FILE_PATH" >> "$GITHUB_ENV"
           echo "TAG_NAME=${PREFIX_VAL}-r${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "RELEASE_NAME=Mirror SDK 2.8 FP2 S60v2 Symbian 8.0 (2005) #${{ github.run_number }}" >> "$GITHUB_ENV"
-          printf "Mirror langsung file asli tanpa ekstraksi atau perubahan isi.\nNama: SDK 2.8 FP2 S60v2 Symbian 8.0\nRelease date: 2005\nSumber: %s\n" "$SRC_VAL" > release_body.txt
+          echo "RELEASE_NAME=Mirror SDK 3.1.0 Pre-FP1 S60v3 Symbian 9.1 (Jan 2006) #${{ github.run_number }}" >> "$GITHUB_ENV"
+          printf "Mirror langsung file asli tanpa ekstraksi atau perubahan isi.\nNama: SDK 3.1.0 Pre-FP1 S60v3 Symbian 9.1\nRelease date: January 2006\nSumber: %s\n" "$SRC_VAL" > release_body.txt
 
       - name: Publish GitHub Release
         env:
