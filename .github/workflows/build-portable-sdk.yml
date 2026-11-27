@@ -9,9 +9,9 @@ on:
         default: 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg'
         type: string
       tag_prefix:
-        description: 'Prefix tag release (contoh: mirror-mega)'
+        description: 'Prefix tag release (contoh: mirror-s60-v2-0)'
         required: true
-        default: 'mirror-mega'
+        default: 'mirror-s60-v2-0'
         type: string
 
 permissions:
@@ -46,19 +46,18 @@ jobs:
           if [ -z "$(ls -A mirror_out 2>/dev/null)" ]; then
             echo "Mencoba fallback pengunduhan MEGA via Python..."
             python3 - "$CLEAN_URL" << 'EOF'
-            import sys
-            try:
-                from mega import Mega
-                mega = Mega()
-                m = mega.login()
-                m.download_url(sys.argv[1], dest_path="mirror_out")
-            except Exception as e:
-                print("Fallback gagal:", e)
-                sys.exit(1)
-            EOF
+import sys
+try:
+    from mega import Mega
+    mega = Mega()
+    m = mega.login()
+    m.download_url(sys.argv[1], dest_path="mirror_out")
+except Exception as e:
+    print("Fallback gagal:", e)
+    sys.exit(1)
+EOF
           fi
 
-          # Jika hasil unduhan berada di dalam subfolder, pindahkan ke mirror_out
           find mirror_out -mindepth 2 -type f -exec mv -f {} mirror_out/ \;
           find mirror_out -mindepth 1 -type d -empty -delete 2>/dev/null || true
 
@@ -72,7 +71,7 @@ jobs:
 
       - name: Siapkan Metadata Release
         env:
-          TAG_PREFIX: ${{ github.event.inputs.tag_prefix || 'mirror-mega' }}
+          TAG_PREFIX: ${{ github.event.inputs.tag_prefix || 'mirror-s60-v2-0' }}
           MEGA_URL: ${{ github.event.inputs.mega_url || 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg' }}
         run: |
           FILE_PATH=$(find mirror_out -maxdepth 1 -type f | head -n 1)
@@ -81,10 +80,10 @@ jobs:
           echo "RELEASE_NAME=Mirror MEGA (${TAG_PREFIX} - Build #${{ github.run_number }})" >> "$GITHUB_ENV"
 
           cat << EOF > release_body.txt
-          Mirror langsung file asli dari MEGA tanpa ekstraksi atau perubahan isi.
+Mirror langsung file asli dari MEGA tanpa ekstraksi atau perubahan isi.
 
-          Sumber: ${MEGA_URL}
-          EOF
+Sumber: ${MEGA_URL}
+EOF
 
       - name: Publish Release
         env:
