@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       mega_url:
-        description: 'Link MEGA file arsip (termasuk bagian #key)'
+        description: "Link MEGA file arsip (termasuk bagian #key)"
         required: true
-        default: 'https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg'
+        default: "https://mega.nz/file/u9dVmQDJ#34pWgQznbgcI93BiNE9yxA8tLjr7jNBuirCGNMp0GGg"
         type: string
       tag_prefix:
-        description: 'Prefix tag release (contoh: mirror-s60-v2-0)'
+        description: "Prefix tag release (contoh: mirror-s60-v2-0)"
         required: true
-        default: 'mirror-s60-v2-0'
+        default: "mirror-s60-v2-0"
         type: string
 
 permissions:
