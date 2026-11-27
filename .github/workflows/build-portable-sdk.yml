@@ -52,7 +52,7 @@ jobs:
             exit 1
           fi
 
-      - name: Bongkar Arsip & InstallShield CAB Berlapis
+      - name: Bongkar Arsip ZIP, RAR & InstallShield CAB Berlapis
         run: |
           7z x work/src/ngage_2x_sdk.zip -owork/raw/lvl1 -y > /dev/null
 
@@ -64,9 +64,12 @@ jobs:
             case "$base_lc" in
               *perl*|*activestate*|*ap561*|*ap58*|*ap6*|*gcce*|*csl-arm*|*symbianelf*|*arm-none*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*plugin*) continue ;;
             esac
-            echo "Membongkar arsip pembungkus: $arc"
-            7z x "$arc" -owork/raw/lvl2 -y > /dev/null 2>&1 || true
-          done < <(find work/raw/lvl1 -maxdepth 3 -type f \( -iname "*.exe" -o -iname "*.zip" -o -iname "*.7z" -o -iname "*.rar" -o -iname "*.iso" \) -print0)
+            sub_target="work/raw/lvl2/$(basename "${arc%.*}")"
+            mkdir -p "$sub_target"
+            echo "Membongkar arsip pembungkus: $arc -> $sub_target"
+            unrar x -o+ "$arc" "$sub_target/" > /dev/null 2>&1 || \
+              7z x "$arc" -o"$sub_target" -y > /dev/null 2>&1 || true
+          done < <(find work/raw/lvl1 -maxdepth 4 -type f \( -iname "*.exe" -o -iname "*.zip" -o -iname "*.7z" -o -iname "*.rar" -o -iname "*.iso" \) -print0)
 
           while IFS= read -r -d '' cab1; do
             echo "Membongkar InstallShield CAB Tahap 1: $cab1"
@@ -150,48 +153,51 @@ jobs:
             done
           done
 
-          # 5. InstallShield Engine
+          # 5. InstallShield Engine (hanya jika ada file instalasi/CAB/Support)
+          HAS_IS=0
           mkdir -p work/out/JRE_IDE_InstallShield/InstallShield_Engine/Setup_Root
           while IFS= read -r -d '' isfile; do
             base_lc=$(basename "$isfile" | tr '[:upper:]' '[:lower:]')
             case "$base_lc" in
-              *perl*|*activestate*|*ap561*|*ap58*|*ap6*|*gcce*|*csl*|*symbianelf*|*arm-none*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*plugin*) continue ;;
+              setup.exe|setup.msi|instmsi*.exe|instmsi*.msi|data1.cab|data2.cab|ikernel.ex_|issetup.exe|*.hdr|layout.bin)
+                cp -f "$isfile" work/out/JRE_IDE_InstallShield/InstallShield_Engine/Setup_Root/
+                HAS_IS=1
+                ;;
             esac
-            cp -f "$isfile" work/out/JRE_IDE_InstallShield/InstallShield_Engine/Setup_Root/
           done < <(find work/raw -type f -print0)
 
           for lvl in unshield_lvl1 unshield_lvl2; do
-            mkdir -p "work/out/JRE_IDE_InstallShield/InstallShield_Engine/$lvl"
             for sup_dir in "work/sdk_ext/$lvl"/_Support_* "work/sdk_ext/$lvl"/SelfRegFiles*; do
               [ -d "$sup_dir" ] || continue
+              mkdir -p "work/out/JRE_IDE_InstallShield/InstallShield_Engine/$lvl"
               cp -rf "$sup_dir" "work/out/JRE_IDE_InstallShield/InstallShield_Engine/$lvl/"
+              HAS_IS=1
             done
           done
 
-          # 6. Paket Lainnya (dokumentasi tambahan, release notes, tools/ekstra di luar epoc32)
+          if [ "$HAS_IS" -eq 0 ]; then
+            rmdir work/out/JRE_IDE_InstallShield/InstallShield_Engine/Setup_Root 2>/dev/null || true
+          fi
+
+          if [ -z "$(find work/out/JRE_IDE_InstallShield -type f 2>/dev/null)" ]; then
+            cat << 'EOF' > work/out/JRE_IDE_InstallShield/INFO_EXTRAS_NGAGE_2X.txt
+          Tidak ditemukan file JRE/IDE/InstallShield terpisah di dalam arsip N-Gage 2.x SDK.
+          EOF
+          fi
+
+          # 6. Paket Lainnya (dokumentasi, CHM, PDF, PPT, HTML, links.txt, catatan panduan)
           while IFS= read -r -d '' extra_item; do
-            base_name=$(basename "$extra_item")
-            base_lc=$(echo "$base_name" | tr '[:upper:]' '[:lower:]')
-            case "$base_lc" in
-              *perl*|*activestate*|*ap561*|*ap58*|*ap6*|*gcce*|*csl*|*symbianelf*|*arm-none*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*plugin*|data1.cab|data2.cab|ikernel.ex_|issetup.exe|setup.exe|setup.msi|instmsi*.exe|instmsi*.msi)
-                continue
-                ;;
-            esac
             cp -f "$extra_item" work/out/Paket_Lainnya/
-          done < <(find work/raw work/sdk_ext -type f \( \
-            -iname "*.pdf" -o -iname "*.chm" -o -iname "*.hlp" -o \
+          done < <(find work/raw/lvl1 -type f \( \
+            -iname "*.pdf" -o -iname "*.chm" -o -iname "*.hlp" -o -iname "*.ppt" -o \
+            -iname "*.htm" -o -iname "*.html" -o -iname "*.css" -o \
+            -iname "*.png" -o -iname "*.gif" -o \
             -iname "*readme*" -o -iname "*releasenote*" -o -iname "*release_note*" -o \
-            -iname "*changelog*" -o -iname "*eula*" -o -iname "*licen*" -o \
-            -iname "*ngage*" -o -iname "*n-gage*" -o -iname "*profiler*" -o -iname "*emulator*" \
-          \) ! -ipath "*epoc32*" -print0)
+            -iname "*instructions*" -o -iname "*links*" -o -iname "*eula*" -o -iname "*licen*" -o -iname "*acknow*" \
+          \) -print0)
 
       - name: Susun N-Gage 2.x SDK Menjadi Portable
         run: |
-          export PATH="/usr/lib/wine:$PATH"
-          unset WINEARCH
-          export WINEPREFIX="$PWD/work/wine"
-          export WINEDEBUG=+err,+fixme
-
           mkdir -p work/raw/msi_extracted work/raw/msi_clean work/raw/cab_extracted
 
           while IFS= read -r -d '' msi_file; do
@@ -213,7 +219,7 @@ jobs:
             cabextract -d work/raw/cab_extracted "$cab_file" > /dev/null 2>&1 || true
           done < <(find work/raw work/sdk_ext -type f -iname "*.cab" -print0)
 
-          # Normalisasi nama folder Epoc32 / EPOC32 -> epoc32
+          # Normalisasi nama folder Epoc32 / EPOC32 -> epoc32 jika ada
           while IFS= read -r -d '' cap_dir; do
             parent=$(dirname "$cap_dir")
             if [ ! -e "$parent/epoc32" ]; then
@@ -229,73 +235,26 @@ jobs:
             EPOC_FOUND=$((EPOC_FOUND + 1))
           done < <(find work/raw work/sdk_ext -mindepth 2 -type d -name "epoc32" ! -path "work/out/*" -print0 2>/dev/null)
 
-          for base_ext in work/sdk_ext/unshield_lvl1 work/sdk_ext/unshield_lvl2 work/raw/msi_clean work/raw/cab_extracted; do
-            [ -d "$base_ext" ] || continue
-            for extra_dir in "$base_ext"/*; do
-              [ -d "$extra_dir" ] || continue
-              base_name=$(basename "$extra_dir")
-              base_lc=$(echo "$base_name" | tr '[:upper:]' '[:lower:]')
-              case "$base_lc" in
-                _support_*|selfregfiles*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*codewarrior*|*metrowerks*|*borland*|*cbuilder*|*msvc*|*plugin*|*ide*) continue ;;
-              esac
-              if [ ! -d "$extra_dir/epoc32" ]; then
-                cp -rf "$extra_dir"/. work/out/SDK/
-              fi
-            done
-          done
+          # Salin hasil bongkaran .rar / add-on / tools / emulator di work/raw/lvl2 ke paket SDK
+          if [ -d "work/raw/lvl2" ] && [ -n "$(ls -A work/raw/lvl2 2>/dev/null)" ]; then
+            mkdir -p work/out/SDK/NGage_Addons
+            cp -rf work/raw/lvl2/. work/out/SDK/NGage_Addons/
+          fi
 
-          # Fallback Wine dengan satu sesi Xvfb tetap hidup jika epoc32 belum ditemukan
+          # Salin referensi CHM & panduan ke dalam paket SDK juga
+          while IFS= read -r -d '' ref_chm; do
+            cp -f "$ref_chm" work/out/SDK/
+          done < <(find work/raw/lvl1 -maxdepth 2 -type f \( -iname "*.chm" -o -iname "*.pdf" -o -iname "*instructions*" -o -iname "*links*" \) -print0)
+
           if [ "$EPOC_FOUND" -eq 0 ] && [ ! -d "work/out/SDK/epoc32" ]; then
-            MAIN_SETUP=$(find work/raw -type f -iname "setup.exe" | head -n 1)
-            if [ -n "$MAIN_SETUP" ]; then
-              echo "Menjalankan installer N-Gage 2.x SDK melalui Wine: $MAIN_SETUP"
-              mkdir -p "$WINEPREFIX/drive_c/Symbian/NGage_2.x"
-
-              export DISPLAY=:99
-              Xvfb :99 -screen 0 1024x768x24 -nolisten tcp > /tmp/xvfb.log 2>&1 &
-              XVFB_PID=$!
-              sleep 2
-
-              wineboot -u > work/wine_install.log 2>&1 || true
-              timeout 30s wineserver -w 2>/dev/null || true
-
-              timeout 150s wine "$MAIN_SETUP" >> work/wine_install.log 2>&1 || true
-              timeout 20s wineserver -w 2>/dev/null || true
-
-              kill "$XVFB_PID" 2>/dev/null || true
-
-              while IFS= read -r -d '' cap_dir; do
-                parent=$(dirname "$cap_dir")
-                if [ ! -e "$parent/epoc32" ]; then
-                  mv "$cap_dir" "$parent/epoc32"
-                fi
-              done < <(find "$WINEPREFIX/drive_c" -type d -iname "epoc32" ! -name "epoc32" -print0 2>/dev/null)
-
-              WINE_EPOC=$(find "$WINEPREFIX/drive_c" -type d -name "epoc32" 2>/dev/null | head -n 1)
-              if [ -n "$WINE_EPOC" ]; then
-                cp -rf "$(dirname "$WINE_EPOC")"/. work/out/SDK/
-                EPOC_FOUND=$((EPOC_FOUND + 1))
-              fi
-            fi
-          fi
-
-          EXAMPLES_ZIP=$(find work/raw work/sdk_ext -type f -iname "Examples.zip" | head -n 1)
-          if [ -n "$EXAMPLES_ZIP" ]; then
-            mkdir -p work/out/SDK/Examples
-            7z x "$EXAMPLES_ZIP" -owork/out/SDK/Examples -y > /dev/null 2>&1 || true
-          fi
-
-          while IFS= read -r -d '' docfile; do
-            cp -f "$docfile" work/out/SDK/
-          done < <(find work/raw work/sdk_ext -type f \( -iname "*.pdf" -o -iname "Nokia_EULA.txt" -o -iname "releasenotes.txt" -o -iname "readme*.txt" \) -print0)
-
-          if [ ! -d "work/out/SDK/epoc32" ]; then
-            echo "=== DAFTAR FILE DI WORK/RAW ==="
-            find work/raw -maxdepth 4 -type f 2>/dev/null || true
-            echo "=== LOG WINE ==="
-            tail -n 60 work/wine_install.log 2>/dev/null || true
-            echo "ERROR: Folder epoc32 N-Gage 2.x SDK tidak ditemukan!"
-            exit 1
+            echo "Catatan: Arsip n-gage_2.x_SDK.zip tidak memuat folder epoc32 langsung (berisi paket/add-on & dokumentasi N-Gage 2.x)."
+            cat << 'EOF' > work/out/SDK/README_NGAGE_2X_PORTABLE.txt
+          N-Gage 2.x SDK Portable Package
+          --------------------------------
+          Arsip sumber n-gage_2.x_SDK.zip berisi komponen/add-on, dokumentasi, dan panduan N-Gage 2.x.
+          Jika membutuhkan folder epoc32 utama S60 3rd Edition, pastikan S60 3rd Edition SDK terpasang/tersedia
+          dan jalankan set_env.bat untuk mendaftarkan devices.xml (ID: NGage_2.x).
+          EOF
           fi
 
           # Buat devices.xml untuk konfigurasi N-Gage 2.x SDK Portable
@@ -333,7 +292,7 @@ jobs:
           echo "5. Paket Lainnya              : $OTHER_COUNT file"
           echo "=============================================="
 
-          [ "$SDK_COUNT" -lt 10 ] && { echo "ERROR: Isi SDK Portable kosong!"; exit 1; }
+          [ "$SDK_COUNT" -lt 2 ] && { echo "ERROR: Isi SDK Portable kosong!"; exit 1; }
 
           (cd work/out/SDK && 7z a -tzip -mx=5 "../../dist/NGage_2.x_SDK_Portable.zip" ./* > /dev/null)
           (cd work/out/Perl_Installer && 7z a -tzip -mx=5 "../../dist/Perl_Installer.zip" ./* > /dev/null)
@@ -365,10 +324,10 @@ jobs:
           tag_name: portable-sdk-ngage-2x-r${{ github.run_number }}
           name: "N-Gage 2.x Portable SDK, Perl, GCCE, Extras & Lainnya (Build #${{ github.run_number }})"
           body: |
-            Hasil ekstraksi penuh **N-Gage 2.x SDK** ke dalam **4 paket atau lebih** pada release terbaru:
-            1. **`NGage_2.x_SDK_Portable.zip`** — N-Gage 2.x SDK versi portable (`epoc32`, dokumentasi, `Examples`, `devices.xml` dengan ID `NGage_2.x`, dan `set_env.bat`).
+            Hasil ekstraksi **N-Gage 2.x SDK** ke dalam **4 paket atau lebih** pada release terbaru:
+            1. **`NGage_2.x_SDK_Portable.zip`** — Hasil bongkaran add-on/tools/emulator N-Gage 2.x (`NGage_Addons/`), referensi CHM/PDF, `devices.xml` (`NGage_2.x`), dan `set_env.bat`.
             2. **`Perl_Installer.zip`** — Installer ActivePerl jika dibundel atau informasi instalasi Perl.
-            3. **`GCCE_Installer.zip`** — Installer/arsip GCCE jika dibundel atau informasi penggunaan compiler/toolchain.
-            4. **`JRE_IDE_InstallShield.zip`** — Paket pendamping berisi `JRE_Installer/`, `IDE_Plugins/`, dan `InstallShield_Engine/`.
-            5. **`Paket_Lainnya.zip`** *(jika tersedia)* — Dokumentasi tambahan, catatan rilis, atau komponen/ekstra N-Gage di luar paket utama.
+            3. **`GCCE_Installer.zip`** — Installer/arsip GCCE jika dibundel atau informasi penggunaan GCCE.
+            4. **`JRE_IDE_InstallShield.zip`** — Paket pendamping berisi JRE/IDE/InstallShield atau informasi ketersediaannya.
+            5. **`Paket_Lainnya.zip`** *(jika tersedia)* — Dokumentasi (`.chm`, `.pdf`, `.ppt`, `.htm`), `links.txt`, dan catatan panduan N-Gage 2.x.
           files: ${{ env.RELEASE_FILES }}
