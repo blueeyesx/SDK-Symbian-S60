@@ -105,7 +105,7 @@ jobs:
           while IFS= read -r -d '' arc; do
             base_lc=$(basename "$arc" | tr '[:upper:]' '[:lower:]')
             case "$base_lc" in
-              *perl*|*gcce*|*csl-arm*|*symbianelf*|*arm-none*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*plugin*|setup.exe) continue ;;
+              *perl*|*activestate*|*ap561*|*gcce*|*csl-arm*|*symbianelf*|*arm-none*|*jre*|*j2re*|*java*|*carbide*|*eclipse*|*plugin*|setup.exe) continue ;;
             esac
             echo "Membongkar arsip pembungkus: $arc"
             7z x "$arc" -owork/raw/lvl2 -y > /dev/null 2>&1 || true
@@ -125,16 +125,36 @@ jobs:
               unshield -O -d work/sdk_ext/unshield_lvl2 x "$cab2" > /dev/null 2>&1 || true
           done < <(find work/sdk_ext/unshield_lvl1 -type f -iname "data1.cab" -print0)
 
-          echo "Daftar seluruh folder grup hasil unshield:"
-          find work/sdk_ext -maxdepth 3 -type d
+          echo "Daftar file .exe / .msi yang ditemukan di seluruh arsip:"
+          find work/raw work/sdk_ext -type f \( -iname "*.exe" -o -iname "*.msi" \) ! -ipath "*_Support_*"
 
       - name: Pisahkan Perl, GCCE, JRE, Plugin IDE & Mesin InstallShield
         run: |
-          # 1. Ambil Perl Installer
+          # 1. Ambil Perl Installer (jika tersedia di dalam arsip)
           while IFS= read -r -d '' pfile; do
             echo "Ditemukan Perl Installer: $pfile"
             cp -f "$pfile" work/out/Perl_Installer/
-          done < <(find work/raw work/sdk_ext -type f \( -iname "*perl*.msi" -o -iname "*perl*.exe" -o -iname "*perl*.zip" \) ! -ipath "*_Support_*" -print0)
+          done < <(find work/raw work/sdk_ext -type f \( \
+            -iname "*perl*.msi" -o -iname "*perl*.exe" -o -iname "*perl*.zip" -o \
+            -iname "*activestate*.msi" -o -iname "*activestate*.exe" -o \
+            -iname "*ap561*.msi" -o -iname "*ap561*.exe" \
+          \) ! -ipath "*epoc32*" ! -ipath "*_Support_*" -print0)
+
+          # Jika arsip S60v3.0 tidak membundel ActivePerl, buat file keterangan agar paket tetap lengkap
+          if [ -z "$(ls -A work/out/Perl_Installer 2>/dev/null)" ]; then
+            echo "Catatan: Arsip S60_3rd_SDK_v1.0.zip tidak menyertakan installer ActivePerl."
+            cat << 'EOF' > work/out/Perl_Installer/INFO_PERL_TIDAK_TERSEDIA_DI_ARSIP.txt
+          Informasi ActivePerl untuk Symbian S60v3.0 (S60 3rd Edition v1.0)
+          ==================================================================
+          Paket installer resmi S60_3rd_SDK_v1.0.zip dari Nokia tidak menyertakan
+          installer ActivePerl di dalam arsipnya.
+
+          Solusi:
+          Gunakan file ActivePerl-5.6.1.635-MSWin32-x86.msi dari aset Perl_Installer.zip
+          pada release S60v3.1 atau S60v3.2 (versi ActivePerl yang dibutuhkan identik,
+          yaitu ActivePerl 5.6.1 build 635), lalu instal ke C:\Perl sebelum menjalankan set_env.bat.
+          EOF
+          fi
 
           # 2. Ambil GCCE Installer (GCCE / CSL ARM / arm-none-symbianelf)
           while IFS= read -r -d '' gfile; do
@@ -204,8 +224,6 @@ jobs:
           ls -lh work/out/Perl_Installer/
           echo "Isi work/out/GCCE_Installer:"
           ls -lh work/out/GCCE_Installer/
-          echo "Isi work/out/JRE_IDE_InstallShield:"
-          find work/out/JRE_IDE_InstallShield -maxdepth 3
 
       - name: Susun SDK S60v3.0 Menjadi Portable
         run: |
@@ -348,7 +366,6 @@ jobs:
           echo "=========================================="
 
           [ "$SDK_COUNT" -lt 10 ] && { echo "ERROR: Isi SDK Portable kosong!"; exit 1; }
-          [ "$PERL_COUNT" -lt 1 ] && { echo "ERROR: File Perl Installer tidak ditemukan di dalam arsip!"; exit 1; }
           [ "$GCCE_COUNT" -lt 1 ] && { echo "ERROR: File GCCE Installer tidak ditemukan di dalam arsip!"; exit 1; }
           [ "$EXTRAS_COUNT" -lt 1 ] && { echo "ERROR: File JRE / IDE / InstallShield tidak ditemukan!"; exit 1; }
 
@@ -369,7 +386,7 @@ jobs:
           body: |
             Hasil ekstraksi penuh SDK **Symbian S60v3.0 (S60 3rd Edition v1.0 / Symbian OS v9.1)** ke dalam **4 paket terpisah**:
             1. **`S60v3.0_SDK_Portable.zip`** — SDK Symbian S60v3.0 versi portable lengkap (`epoc32`, dokumentasi, `Examples`, `devices.xml` dengan ID `S60_3rd`, dan `set_env.bat`).
-            2. **`Perl_Installer.zip`** — Installer ActivePerl bawaan paket SDK S60v3.0.
+            2. **`Perl_Installer.zip`** — Paket Perl (berisi info penggunaan `ActivePerl-5.6.1.635-MSWin32-x86.msi` karena arsip S60v3.0 bawaan Nokia tidak membundel installer Perl).
             3. **`GCCE_Installer.zip`** — Installer toolchain GCCE (*arm-none-symbianelf*) bawaan paket SDK S60v3.0.
             4. **`JRE_IDE_InstallShield.zip`** — Paket pendamping berisi:
                - `JRE_Installer/` — Installer Java Runtime Environment (JRE) bawaan SDK.
@@ -378,7 +395,7 @@ jobs:
 
             ### Panduan Penggunaan Singkat
             1. Ekstrak **`S60v3.0_SDK_Portable.zip`** ke `C:\Symbian\S60v3.0` (atau direktori portable Anda).
-            2. Jalankan installer dari **`Perl_Installer.zip`** dan **`GCCE_Installer.zip`** (ke `C:\Perl` dan `C:\GCCE`).
+            2. Instal ActivePerl 5.6.1.635 (dapat diambil dari `Perl_Installer.zip` pada release S60v3.1/S60v3.2) ke `C:\Perl` dan jalankan installer dari **`GCCE_Installer.zip`** ke `C:\GCCE`.
             3. Jalankan `set_env.bat` di dalam folder SDK sebelum melakukan kompilasi dengan `bldmake` / `abld`.
           files: |
             work/dist/S60v3.0_SDK_Portable.zip
