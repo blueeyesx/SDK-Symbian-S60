@@ -1,17 +1,17 @@
-name: Mirror SDK Archive to GitHub Release
+name: Mirror S60 0.9 SDK (MediaFire) to GitHub Release
 
 on:
   workflow_dispatch:
     inputs:
-      archive_url:
-        description: 'Link file arsip SDK (default: N-Gage 2.x SDK)'
+      mediafire_url:
+        description: 'Link MediaFire file arsip SDK (default: S60 0.9 SDK)'
         required: true
-        default: 'https://archive.org/download/nokia_sdks_n_dev_tools/n-gage_2.x_SDK.zip'
+        default: 'https://www.mediafire.com/download/18n6wo75k0svknt/_s60+0.9+sdk.zip'
         type: string
       tag_prefix:
-        description: 'Prefix tag release (contoh: mirror-ngage-2x)'
+        description: 'Prefix tag release (contoh: mirror-s60-09)'
         required: true
-        default: 'mirror-ngage-2x'
+        default: 'mirror-s60-09'
         type: string
 
 permissions:
@@ -25,23 +25,68 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unduh File Asli Tanpa Diubah
+      - name: Unduh File Asli dari MediaFire Tanpa Diubah
         env:
-          SRC_URL: ${{ github.event.inputs.archive_url || 'https://archive.org/download/nokia_sdks_n_dev_tools/n-gage_2.x_SDK.zip' }}
+          MF_URL: ${{ github.event.inputs.mediafire_url || 'https://www.mediafire.com/download/18n6wo75k0svknt/_s60+0.9+sdk.zip' }}
         run: |
           mkdir -p mirror_out
 
-          CLEAN_URL="${SRC_URL/http:\/\//https:\/\/}"
-          RAW_NAME=$(basename "${CLEAN_URL%%\?*}")
-          if [ -z "$RAW_NAME" ]; then
-            RAW_NAME="sdk_archive.bin"
-          fi
-          RAW_NAME=$(python3 -c "import urllib.parse, sys; print(urllib.parse.unquote(sys.argv[1]))" "$RAW_NAME")
+          MF_URL="${MF_URL/http:\/\//https:\/\/}"
+          echo "Mengambil direct download link dari MediaFire: $MF_URL"
 
-          echo "Mengunduh langsung dari: $CLEAN_URL"
+          DIRECT_URL=$(python3 - "$MF_URL" << 'EOF'
+          import sys, re, base64, urllib.request, http.cookiejar
+
+          url = sys.argv[1]
+          cj = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+          opener.addheaders = [
+              ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
+              ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+          ]
+
+          resp = opener.open(url, timeout=60)
+          content_type = resp.headers.get("Content-Type", "")
+          if "application/zip" in content_type or "application/octet-stream" in content_type:
+              print(resp.geturl())
+              sys.exit(0)
+
+          html = resp.read().decode("utf-8", errors="ignore")
+
+          m_b64 = re.search(r'data-scrambled-url=["\']([^"\']+)["\']', html)
+          if m_b64:
+              try:
+                  decoded = base64.b64decode(m_b64.group(1)).decode("utf-8")
+                  if decoded.startswith("http"):
+                      print(decoded)
+                      sys.exit(0)
+              except Exception:
+                  pass
+
+          m_href = re.search(r'href=["\'](https?://download\d*\.mediafire\.com/[^"\']+)["\']', html)
+          if m_href:
+              print(m_href.group(1))
+              sys.exit(0)
+
+          sys.exit(1)
+          EOF
+          )
+
+          if [ -z "$DIRECT_URL" ]; then
+            echo "ERROR: Gagal mengekstrak direct link dari MediaFire."
+            exit 1
+          fi
+
+          RAW_NAME=$(basename "${MF_URL%%\?*}")
+          RAW_NAME=$(python3 -c "import urllib.parse, sys; print(urllib.parse.unquote_plus(sys.argv[1]))" "$RAW_NAME")
+          if [ -z "$RAW_NAME" ]; then
+            RAW_NAME="_s60 0.9 sdk.zip"
+          fi
+
+          echo "Mengunduh langsung dari: $DIRECT_URL"
           curl -fL \
             -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36" \
-            "$CLEAN_URL" -o "mirror_out/$RAW_NAME"
+            "$DIRECT_URL" -o "mirror_out/$RAW_NAME"
 
           if [ ! -s "mirror_out/$RAW_NAME" ]; then
             echo "ERROR: File gagal diunduh atau kosong."
@@ -53,18 +98,18 @@ jobs:
 
       - name: Siapkan Metadata Release
         env:
-          TAG_PREFIX: ${{ github.event.inputs.tag_prefix || 'mirror-ngage-2x' }}
-          SRC_URL: ${{ github.event.inputs.archive_url || 'https://archive.org/download/nokia_sdks_n_dev_tools/n-gage_2.x_SDK.zip' }}
+          TAG_PREFIX: ${{ github.event.inputs.tag_prefix || 'mirror-s60-09' }}
+          MF_URL: ${{ github.event.inputs.mediafire_url || 'https://www.mediafire.com/download/18n6wo75k0svknt/_s60+0.9+sdk.zip' }}
         run: |
           FILE_PATH=$(find mirror_out -maxdepth 1 -type f | head -n 1)
           echo "FILE_PATH=$FILE_PATH" >> "$GITHUB_ENV"
           echo "TAG_NAME=${TAG_PREFIX}-r${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "RELEASE_NAME=Mirror SDK (${TAG_PREFIX} - Build #${{ github.run_number }})" >> "$GITHUB_ENV"
+          echo "RELEASE_NAME=Mirror S60 0.9 SDK (${TAG_PREFIX} - Build #${{ github.run_number }})" >> "$GITHUB_ENV"
 
           cat << EOF > release_body.txt
           Mirror langsung file asli tanpa ekstraksi atau perubahan isi.
 
-          Sumber: ${SRC_URL}
+          Sumber: ${MF_URL}
           EOF
 
       - name: Publish Release
